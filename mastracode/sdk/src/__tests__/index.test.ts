@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as schemaModule from '../schema.js';
+
 const providerRegistryMock: Record<string, unknown> = {};
 const mastraCodeGatewayMock = {
   id: 'mastracode',
@@ -516,6 +518,78 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.initialState?.pluginInstructions).toEqual(['Use plugin policy.']);
   });
 
+  it('seeds extraSkillPaths, extraCommandPaths, and extraInstructions ahead of plugin-derived entries', async () => {
+    const { createMastraCode } = await import('../index.js');
+    const pluginManager = {
+      reload: vi.fn(async () => [
+        {
+          id: 'acme.plugin',
+          status: 'active',
+          skillPaths: ['/plugins/acme/skills'],
+          commandPaths: ['/plugins/acme/commands'],
+          instructions: 'Use plugin policy.',
+        },
+      ]),
+      getPluginTools: vi.fn(() => ({})),
+    };
+
+    const result = await createMastraCode({
+      pluginManager: pluginManager as any,
+      extraSkillPaths: ['/dist/harness/skills'],
+      extraCommandPaths: ['/dist/harness/commands'],
+      extraInstructions: ['Follow the distribution protocol.'],
+    });
+
+    // Returned so consumers (e.g. the TUI plugin-reload handler) can re-prepend
+    // the extras when rebuilding plugin runtime state.
+    expect(result.distributionExtras).toEqual({
+      skillPaths: ['/dist/harness/skills'],
+      commandPaths: ['/dist/harness/commands'],
+      instructions: ['Follow the distribution protocol.'],
+    });
+
+    const agentControllerConfig = controllerConstructorMock.mock.calls[0]?.[0] as
+      | { initialState?: Record<string, unknown> }
+      | undefined;
+    expect(agentControllerConfig?.initialState?.pluginSkillPaths).toEqual([
+      '/dist/harness/skills',
+      '/plugins/acme/skills',
+    ]);
+    expect(agentControllerConfig?.initialState?.pluginCommandPaths).toEqual([
+      '/dist/harness/commands',
+      '/plugins/acme/commands',
+    ]);
+    expect(agentControllerConfig?.initialState?.pluginInstructions).toEqual([
+      'Follow the distribution protocol.',
+      'Use plugin policy.',
+    ]);
+  });
+
+  it('leaves plugin-derived seeding unchanged when no extra paths or instructions are configured', async () => {
+    const { createMastraCode } = await import('../index.js');
+    const pluginManager = {
+      reload: vi.fn(async () => [
+        {
+          id: 'acme.plugin',
+          status: 'active',
+          skillPaths: ['/plugins/acme/skills'],
+          commandPaths: ['/plugins/acme/commands'],
+          instructions: 'Use plugin policy.',
+        },
+      ]),
+      getPluginTools: vi.fn(() => ({})),
+    };
+
+    await createMastraCode({ pluginManager: pluginManager as any });
+
+    const agentControllerConfig = controllerConstructorMock.mock.calls[0]?.[0] as
+      | { initialState?: Record<string, unknown> }
+      | undefined;
+    expect(agentControllerConfig?.initialState?.pluginSkillPaths).toEqual(['/plugins/acme/skills']);
+    expect(agentControllerConfig?.initialState?.pluginCommandPaths).toEqual(['/plugins/acme/commands']);
+    expect(agentControllerConfig?.initialState?.pluginInstructions).toEqual(['Use plugin policy.']);
+  });
+
   it('registers the TaskSignalProvider on the code agent so task tools persist via state signals', async () => {
     const { TaskSignalProvider } = await import('@mastra/core/signals');
     const { createMastraCode } = await import('../index.js');
@@ -798,6 +872,32 @@ describe('createMastraCode', () => {
     expect(agentConfig?.errorProcessors?.map(processor => processor.id)).toContain('provider-history-compat');
   });
 
+  it('appends extraInputProcessors after the built-in input processors', async () => {
+    const { createMastraCode } = await import('../index.js');
+    const extraProcessor = { id: 'token-opt', processLLMRequest: vi.fn() };
+
+    await createMastraCode({ extraInputProcessors: [extraProcessor as any] });
+
+    expect(agentConstructorMock).toHaveBeenCalled();
+    const agentConfig = agentConstructorMock.mock.calls[0]?.[0] as
+      | { inputProcessors?: Array<{ id?: string }> }
+      | undefined;
+    const ids = agentConfig?.inputProcessors?.map(processor => processor.id) ?? [];
+    expect(agentConfig?.inputProcessors?.at(-1)).toBe(extraProcessor);
+    expect(ids.indexOf('provider-history-compat')).toBeLessThan(ids.indexOf('token-opt'));
+  });
+
+  it('keeps the built-in input processors unchanged when extraInputProcessors is not configured', async () => {
+    const { createMastraCode } = await import('../index.js');
+
+    await createMastraCode();
+
+    const agentConfig = agentConstructorMock.mock.calls[0]?.[0] as
+      | { inputProcessors?: Array<{ id?: string }> }
+      | undefined;
+    expect(agentConfig?.inputProcessors?.at(-1)?.id).toBe('provider-history-compat');
+  });
+
   it('does not configure the polling GitHub provider when the embedding disables it', async () => {
     loadSettingsMock.mockReturnValue({
       ...createMockSettings(),
@@ -831,5 +931,30 @@ describe('createMastraCode', () => {
       { threadId: 'thread-1', resourceId: 'thread-resource' },
       { pollImmediately: true },
     );
+  });
+});
+
+describe('stateSchema tokenOptLevel', () => {
+  // The suite above mocks '../schema.js'; load the real schema to validate the
+  // token-opt state key survives Zod's unknown-key stripping on state.set().
+  async function loadRealSchema() {
+    const { stateSchema } = await vi.importActual<typeof schemaModule>('../schema.js');
+    return stateSchema;
+  }
+
+  it('defaults tokenOptLevel to off', async () => {
+    const stateSchema = await loadRealSchema();
+    expect(stateSchema.parse({}).tokenOptLevel).toBe('off');
+  });
+
+  it('preserves an explicit tokenOptLevel instead of stripping it', async () => {
+    const stateSchema = await loadRealSchema();
+    expect(stateSchema.parse({ tokenOptLevel: 'on' }).tokenOptLevel).toBe('on');
+    expect(stateSchema.parse({ tokenOptLevel: 'ultra' }).tokenOptLevel).toBe('ultra');
+  });
+
+  it('rejects invalid tokenOptLevel values', async () => {
+    const stateSchema = await loadRealSchema();
+    expect(stateSchema.safeParse({ tokenOptLevel: 'max' }).success).toBe(false);
   });
 });

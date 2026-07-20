@@ -74,6 +74,11 @@ describe('createTUIState', () => {
     const authStorage = { getStoredApiKey: vi.fn(() => undefined) };
     const mcpManager = {};
     const workspace = {};
+    const distributionExtras = {
+      skillPaths: ['/dist/harness/skills'],
+      commandPaths: ['/dist/harness/commands'],
+      instructions: ['Follow the distribution protocol.'],
+    };
 
     const state = createTUIState({
       controller: controller as never,
@@ -82,6 +87,7 @@ describe('createTUIState', () => {
       analytics: analytics as never,
       authStorage: authStorage as never,
       mcpManager: mcpManager as never,
+      distributionExtras,
       workspace: workspace as never,
     });
 
@@ -90,6 +96,7 @@ describe('createTUIState', () => {
     expect(state.analytics).toBe(analytics);
     expect(state.authStorage).toBe(authStorage);
     expect(state.mcpManager).toBe(mcpManager);
+    expect(state.distributionExtras).toBe(distributionExtras);
     expect(state.workspace).toBe(workspace);
 
     expect(state.isInitialized).toBe(false);

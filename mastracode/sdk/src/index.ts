@@ -25,6 +25,7 @@ import {
   ProviderHistoryCompat,
   StreamErrorRetryProcessor,
 } from '@mastra/core/processors';
+import type { InputProcessor } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import type { PublicSchema } from '@mastra/core/schema';
 import type { ApiRoute } from '@mastra/core/server';
@@ -181,6 +182,26 @@ export interface MastraCodeConfig {
       }) => Record<string, ToolLike | undefined> | Promise<Record<string, ToolLike | undefined>>);
   /** Observe completed tool calls without replacing or modifying the built-in tool implementation. */
   postToolObserver?: PostToolObserver;
+  /**
+   * Extra skill directories seeded into the controller's `pluginSkillPaths` state,
+   * ahead of plugin-derived paths. Lets a distribution ship its own skills.
+   */
+  extraSkillPaths?: string[];
+  /**
+   * Extra slash-command directories seeded into the controller's `pluginCommandPaths`
+   * state, ahead of plugin-derived paths. Lets a distribution ship its own commands.
+   */
+  extraCommandPaths?: string[];
+  /**
+   * Extra instruction blocks seeded into the controller's `pluginInstructions` state,
+   * ahead of plugin-derived instructions. Appended to the system prompt.
+   */
+  extraInstructions?: string[];
+  /**
+   * Additional input processors appended after the built-in ones — lets
+   * distributions transform the outgoing LLM request, e.g. token-optimization rewrites.
+   */
+  extraInputProcessors?: InputProcessor[];
   /** Tools removed from the dynamic tool set before exposure to the model */
   disabledTools?: string[];
   /** Custom storage config instead of auto-detected default */
@@ -624,6 +645,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         },
       }),
       new ProviderHistoryCompat(),
+      ...(config?.extraInputProcessors ?? []),
     ],
     errorProcessors: [
       new StreamErrorRetryProcessor({
@@ -810,13 +832,21 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       projectPath: project.rootPath,
       projectName: project.name,
       gitBranch: project.gitBranch,
-      pluginSkillPaths: loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.skillPaths ?? []) : [])),
-      pluginCommandPaths: loadedPlugins.flatMap(plugin =>
-        plugin.status === 'active' ? (plugin.commandPaths ?? []) : [],
-      ),
-      pluginInstructions: loadedPlugins.flatMap(plugin =>
-        plugin.status === 'active' && plugin.instructions ? [plugin.instructions] : [],
-      ),
+      // Distribution-provided extras first, then plugin-derived entries.
+      pluginSkillPaths: [
+        ...(config?.extraSkillPaths ?? []),
+        ...loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.skillPaths ?? []) : [])),
+      ],
+      pluginCommandPaths: [
+        ...(config?.extraCommandPaths ?? []),
+        ...loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.commandPaths ?? []) : [])),
+      ],
+      pluginInstructions: [
+        ...(config?.extraInstructions ?? []),
+        ...loadedPlugins.flatMap(plugin =>
+          plugin.status === 'active' && plugin.instructions ? [plugin.instructions] : [],
+        ),
+      ],
       yolo: true,
       ...globalInitialState,
       ...config?.initialState,
@@ -861,6 +891,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     controller: controller,
     storage,
     storageMaintenance,
+    // Distribution-provided harness extras (skills/commands/instructions).
+    // Consumers that rebuild plugin runtime state (e.g. the TUI's plugin
+    // reload handler) must re-prepend these so they survive plugin reloads.
+    distributionExtras: {
+      skillPaths: config?.extraSkillPaths ?? [],
+      commandPaths: config?.extraCommandPaths ?? [],
+      instructions: config?.extraInstructions ?? [],
+    },
     observability,
     memory,
     mcpManager,

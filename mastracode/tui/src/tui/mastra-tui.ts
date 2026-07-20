@@ -568,10 +568,19 @@ export class MastraTUI {
 
   private async refreshPluginRuntimeState(plugins: LoadedPlugin[]): Promise<void> {
     const activePlugins = plugins.filter(plugin => plugin.status === 'active');
+    // Distribution-provided extras were seeded ahead of plugin-derived entries
+    // at boot; re-prepend them here so a plugin reload doesn't drop them.
+    const extras = this.state.distributionExtras;
     this.state.session.state.set({
-      pluginSkillPaths: activePlugins.flatMap(plugin => plugin.skillPaths ?? []),
-      pluginCommandPaths: activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
-      pluginInstructions: activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
+      pluginSkillPaths: [...(extras?.skillPaths ?? []), ...activePlugins.flatMap(plugin => plugin.skillPaths ?? [])],
+      pluginCommandPaths: [
+        ...(extras?.commandPaths ?? []),
+        ...activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
+      ],
+      pluginInstructions: [
+        ...(extras?.instructions ?? []),
+        ...activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
+      ],
     });
     await loadCustomSlashCommands(this.state);
     await refreshSkillsAutocomplete(this.state);

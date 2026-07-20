@@ -1,0 +1,56 @@
+/**
+ * t0-code distribution config: resolves the bundled harness assets (skills,
+ * slash commands, harness instructions) and assembles the extra* config passed
+ * to `createMastraCode`.
+ *
+ * The `harness/` directory ships at the package root, next to `dist/` (see
+ * package.json "files"), so from both `src/` (dev via tsx) and `dist/` (built
+ * cli) it resolves one level up from the executing module.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Project config directory name used by t0-code (replaces `.mastracode`). */
+export const T0_CONFIG_DIR = '.t0-code';
+
+const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+const harnessDir = join(packageRoot, 'harness');
+
+export interface T0HarnessConfig {
+  /** Skill directories shipped with the distribution (seeded ahead of plugin skills). */
+  extraSkillPaths: string[];
+  /** Slash-command directories shipped with the distribution. */
+  extraCommandPaths: string[];
+  /** Harness protocol instruction blocks appended to the system prompt. */
+  extraInstructions: string[];
+}
+
+/** Absolute path to the bundled harness directory (exported for tests). */
+export function getHarnessDir(): string {
+  return harnessDir;
+}
+
+/**
+ * Assemble the harness portion of the boot config. Missing pieces are skipped
+ * (paths must exist before being handed to the SDK's skill/command loaders).
+ */
+export function buildT0HarnessConfig(): T0HarnessConfig {
+  const skillsDir = join(harnessDir, 'skills');
+  const commandsDir = join(harnessDir, 'commands');
+  const instructionsFile = join(harnessDir, 'instructions.md');
+
+  const extraInstructions: string[] = [];
+  if (existsSync(instructionsFile)) {
+    const instructions = readFileSync(instructionsFile, 'utf8').trim();
+    if (instructions.length > 0) {
+      extraInstructions.push(instructions);
+    }
+  }
+
+  return {
+    extraSkillPaths: existsSync(skillsDir) ? [skillsDir] : [],
+    extraCommandPaths: existsSync(commandsDir) ? [commandsDir] : [],
+    extraInstructions,
+  };
+}

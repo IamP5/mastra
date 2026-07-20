@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { createMastraCode } from '../index.js';
+import type { MastraCodeConfig } from '../index.js';
 import { setupDebugLogging } from '../utils/debug-log.js';
 import { releaseAllThreadLocks } from '../utils/thread-lock.js';
 
@@ -145,10 +146,26 @@ Examples:
 }
 
 /**
+ * Merge a distribution's `createMastraCode` config into the headless boot.
+ * The `--settings` CLI flag wins over any `settingsPath` in the overrides so
+ * the documented CLI surface behaves the same in every distribution.
+ */
+export function resolveHeadlessBootConfig(
+  args: Pick<HeadlessArgs, 'settings'>,
+  configOverrides?: MastraCodeConfig,
+): MastraCodeConfig {
+  return { ...configOverrides, ...(args.settings ? { settingsPath: args.settings } : {}) };
+}
+
+/**
  * Headless CLI entry point: parse arguments, read stdin, initialize MastraCode,
  * run via `runMC`, render output, and exit with the mapped code.
+ *
+ * `configOverrides` lets distributions pass their `createMastraCode` config
+ * (custom configDir, extra tools/skills/commands/instructions/input processors,
+ * initial state) so headless runs match their interactive setup.
  */
-export async function runMCCli(predrainedInput?: string | null): Promise<never> {
+export async function runMCCli(predrainedInput?: string | null, configOverrides?: MastraCodeConfig): Promise<never> {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     printHeadlessUsage();
     process.exit(0);
@@ -184,7 +201,7 @@ export async function runMCCli(predrainedInput?: string | null): Promise<never> 
     process.exit(1);
   }
 
-  const boot = await createMastraCode({ settingsPath: args.settings });
+  const boot = await createMastraCode(resolveHeadlessBootConfig(args, configOverrides));
   const { controller, session, mcpManager, effectiveDefaults } = boot;
 
   if (mcpManager?.hasServers()) {

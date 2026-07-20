@@ -35,6 +35,7 @@ export interface MastraCodeState {
   observationThreshold: number;
   reflectionThreshold: number;
   cavemanObservations: boolean;
+  tokenOptLevel: 'off' | 'on' | 'ultra';
   observeAttachments: 'auto' | boolean;
   omScope?: 'thread' | 'resource';
   thinkingLevel: 'off' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -106,6 +107,9 @@ export const stateSchema = z.object({
   // Off by default — caveman style is opt-in via `/om` settings; observers and
   // reflectors fall back to their built-in (prose) behavior unless enabled.
   cavemanObservations: z.boolean().default(false),
+  // Token optimization mode — 'on'/'ultra' compress tool outputs on the wire
+  // and switch replies to terse output; 'off' (default) disables both.
+  tokenOptLevel: z.enum(['off', 'on', 'ultra']).default('off'),
   // Whether OM forwards image/file attachment parts to the Observer LLM.
   // 'auto' (default) checks the provider capabilities registry to decide.
   // true/false forces the setting regardless of model capabilities.

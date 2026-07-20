@@ -117,6 +117,18 @@ export interface MastraTUIOptions {
   pluginManager?: PluginManager;
 
   /**
+   * Distribution-provided harness extras (skills/commands/instructions) that
+   * were seeded into pluginSkillPaths/pluginCommandPaths/pluginInstructions at
+   * boot. The TUI re-prepends these when rebuilding plugin runtime state on
+   * plugin reload so they survive mid-session.
+   */
+  distributionExtras?: {
+    skillPaths?: string[];
+    commandPaths?: string[];
+    instructions?: string[];
+  };
+
+  /**
    * @deprecated Workspace is now obtained from the AgentController.
    * Configure workspace via AgentControllerConfig.workspace instead.
    * Kept as fallback for backward compatibility.
@@ -162,6 +174,7 @@ export interface TUIState {
   authStorage?: AuthStorage;
   mcpManager?: McpManager;
   pluginManager?: PluginManager;
+  distributionExtras?: MastraTUIOptions['distributionExtras'];
   workspace?: Workspace;
 
   // ── TUI framework (set once) ──────────────────────────────────────────
@@ -363,6 +376,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     authStorage: options.authStorage,
     mcpManager: options.mcpManager,
     pluginManager: options.pluginManager,
+    distributionExtras: options.distributionExtras,
     workspace: options.workspace,
 
     // TUI framework

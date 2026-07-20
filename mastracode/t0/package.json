@@ -1,0 +1,37 @@
+{
+  "name": "t0-code",
+  "version": "0.1.0",
+  "description": "t0-code: a custom coding-agent distribution built on the Mastra Code SDK and TUI",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "harness"
+  ],
+  "bin": {
+    "t0-code": "./dist/cli.js"
+  },
+  "scripts": {
+    "cli": "tsx src/main.ts",
+    "check": "tsc --noEmit",
+    "build": "tsup --silent --config tsup.config.ts",
+    "test": "vitest"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@mastra/code-sdk": "workspace:^",
+    "@mastra/core": "workspace:*",
+    "mastracode": "workspace:^",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "tsup": "^8.5.1",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

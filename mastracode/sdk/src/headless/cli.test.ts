@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { hasHeadlessFlag, parseHeadlessArgs } from './cli.js';
+import { hasHeadlessFlag, parseHeadlessArgs, resolveHeadlessBootConfig } from './cli.js';
 import { buildParseArgsOptions, FLAGS, renderFlagUsage } from './flags.js';
 
 function argv(...rest: string[]): string[] {
@@ -18,6 +18,30 @@ describe('hasHeadlessFlag', () => {
 
   it('returns false without a prompt flag', () => {
     expect(hasHeadlessFlag(argv('--continue'))).toBe(false);
+  });
+});
+
+describe('resolveHeadlessBootConfig', () => {
+  it('returns an empty config when nothing is provided', () => {
+    expect(resolveHeadlessBootConfig({})).toEqual({});
+  });
+
+  it('passes distribution overrides through', () => {
+    const overrides = { configDir: '.custom-code', extraInstructions: ['be terse'] };
+    expect(resolveHeadlessBootConfig({}, overrides)).toEqual(overrides);
+  });
+
+  it('lets --settings win over an override settingsPath', () => {
+    const merged = resolveHeadlessBootConfig(
+      { settings: './settings-ci.json' },
+      { configDir: '.custom-code', settingsPath: './from-distribution.json' },
+    );
+    expect(merged).toEqual({ configDir: '.custom-code', settingsPath: './settings-ci.json' });
+  });
+
+  it('keeps the override settingsPath when --settings is absent', () => {
+    const merged = resolveHeadlessBootConfig({}, { settingsPath: './from-distribution.json' });
+    expect(merged.settingsPath).toBe('./from-distribution.json');
   });
 });
 
