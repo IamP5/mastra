@@ -192,6 +192,45 @@ describe('request_access', () => {
     expect(updater([])).toEqual([expectedPath]);
   });
 
+  it('returns the read-only message without suspending or mutating state for a path inside readOnlyPaths', async () => {
+    const agentControllerCtx = createAgentControllerCtx({ readOnlyPaths: ['/repo/root'] });
+    const { context, suspend } = suspendPass(agentControllerCtx);
+
+    const result = await (requestSandboxAccessTool as any).execute(
+      { path: '/repo/root/sibling-bundle/file.txt', reason: 'need to read a sibling bundle' },
+      context,
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain('Access already granted (read-only)');
+    expect(result.content).toContain('/repo/root/sibling-bundle/file.txt');
+    expect(result.content).toContain('Write access cannot be granted by this tool');
+
+    // Must never enter the suspend flow for a readOnlyPaths hit.
+    expect(suspend).not.toHaveBeenCalled();
+    // Must never mutate controller state (sandboxAllowedPaths).
+    expect(agentControllerCtx.setState).not.toHaveBeenCalled();
+  });
+
+  it('still follows the existing approve flow unchanged for a path outside both the mount and readOnlyPaths', async () => {
+    const { fs, setAllowedPaths } = createMockLocalFilesystem();
+    const agentControllerCtx = createAgentControllerCtx({ readOnlyPaths: ['/repo/root'] });
+    const { context } = resumePass('yes', agentControllerCtx, fs);
+
+    const result = await (requestSandboxAccessTool as any).execute(
+      { path: '/outside/project/dir', reason: 'need to read config' },
+      context,
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain('Access granted');
+    expect(agentControllerCtx.setState).toHaveBeenCalledTimes(1);
+    expect(agentControllerCtx.setState).toHaveBeenCalledWith({
+      sandboxAllowedPaths: ['/outside/project/dir'],
+    });
+    expect(setAllowedPaths).toHaveBeenCalledTimes(1);
+  });
+
   it('works when filesystem lacks setAllowedPaths method', async () => {
     const agentControllerCtx = createAgentControllerCtx();
     const context = {

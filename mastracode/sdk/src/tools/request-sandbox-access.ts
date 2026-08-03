@@ -30,7 +30,7 @@ const requestSandboxAccessInputSchema = z.object({
 
 export const requestSandboxAccessTool = createTool({
   id: 'request_access',
-  description: `Request permission to access a directory outside the current project. Use this when you need to read or write files in a directory that is not within the project root. The user will be prompted to approve or deny the request.`,
+  description: `Request permission to access a directory outside the current project. Use this when you need to read or write files in a directory that is not within the project root. The user will be prompted to approve or deny the request. Approval grants BOTH read and write access to the directory — it cannot be used to obtain write access to a path this session's mount has declared read-only; such paths are already readable and remain write-refused by the tool layer regardless of approval.`,
   inputSchema: requestSandboxAccessInputSchema,
   suspendSchema: z.object({
     kind: z.literal('sandbox_access_request'),
@@ -54,6 +54,27 @@ export const requestSandboxAccessTool = createTool({
       if (isPathAllowed(absolutePath, projectRoot, allowedPaths)) {
         return {
           content: `Access already granted: "${absolutePath}" is within the project root or allowed paths.`,
+          isError: false,
+        };
+      }
+
+      // Paths the session mount declared read-only are already readable
+      // repo-wide (see LocalFilesystem's readOnlyPaths), but this tool must
+      // never be able to promote them into the writable set — that would let
+      // a single approval widen writes into a region the session config
+      // deliberately fenced off (e.g. a PM session's sibling product
+      // bundles). Bail out before any suspend/state mutation so approving
+      // this request can never touch sandboxAllowedPaths or the live
+      // filesystem's allowed paths for a readOnlyPaths root.
+      const controllerStateForReadOnly = agentControllerCtx?.getState?.();
+      const readOnlyPaths = (controllerStateForReadOnly?.readOnlyPaths as string[] | undefined) ?? [];
+      const resolvedReadOnlyPaths = readOnlyPaths.map((p: string) => path.resolve(p));
+      const isInsideReadOnly = resolvedReadOnlyPaths.some(
+        root => absolutePath === root || absolutePath.startsWith(root + path.sep),
+      );
+      if (isInsideReadOnly) {
+        return {
+          content: `Access already granted (read-only): ${absolutePath} is readable but outside this session's writable mount. Write access cannot be granted by this tool — it is fixed by the session mount.`,
           isError: false,
         };
       }
@@ -104,7 +125,7 @@ export const requestSandboxAccessTool = createTool({
         }
 
         return {
-          content: `Access granted: "${absolutePath}" has been added to allowed paths. You can now access files in this directory.`,
+          content: `Access granted: "${absolutePath}" has been added to allowed paths with READ and WRITE access. You can now read and write files in this directory.`,
           isError: false,
         };
       } else {

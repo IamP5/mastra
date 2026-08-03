@@ -197,9 +197,9 @@ export async function handleSandboxAccessRequest(
     const activate = () => {
       const questionComponent = new AskQuestionInlineComponent(
         {
-          question: `Grant sandbox access to "${requestedPath}"?\n${theme.fg('dim', `Reason: ${reason}`)}`,
+          question: `Grant read and write access to "${requestedPath}"?\n${theme.fg('dim', `Reason: ${reason}`)}`,
           options: [
-            { label: 'Yes', description: 'Allow access to this directory' },
+            { label: 'Yes', description: 'Allow read and write access to this directory' },
             { label: 'No', description: 'Deny access' },
           ],
           onSubmit: answer => {
