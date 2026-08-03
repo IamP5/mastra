@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { addProduct, scaffoldValueStream } from '../src/bootstrap/scaffold.js';
-import { findRepoRoot, resolveMounts, selectMount } from '../src/mount.js';
+import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from '../src/mount.js';
 
 const fixedOpts = {
   author: { name: 'PM Test', email: 'pm@example.com' },
@@ -162,5 +162,53 @@ describe('selectMount', () => {
     expect(() => selectMount({ repoRoot, bundles, cwd: repoRoot, mountArg: 'products/does-not-exist' })).toThrow(
       /not a discovered bundle.*products[/\\]checkout/s,
     );
+  });
+});
+
+describe('stripMountFlag', () => {
+  let originalArgv: string[];
+
+  beforeEach(() => {
+    originalArgv = process.argv;
+  });
+
+  afterEach(() => {
+    process.argv = originalArgv;
+  });
+
+  it('returns undefined and leaves argv untouched when --mount is absent', () => {
+    process.argv = ['node', 'pdlc', '-p', 'hello'];
+    const before = [...process.argv];
+    const value = stripMountFlag();
+    expect(value).toBeUndefined();
+    expect(process.argv).toEqual(before);
+  });
+
+  it('returns the value and splices both elements out for a normal --mount value', () => {
+    process.argv = ['node', 'pdlc', '--mount', 'products/checkout', '-p', 'hello'];
+    const value = stripMountFlag();
+    expect(value).toBe('products/checkout');
+    expect(process.argv).toEqual(['node', 'pdlc', '-p', 'hello']);
+  });
+
+  it('returns undefined and splices only the bare flag when --mount is followed by -p', () => {
+    process.argv = ['node', 'pdlc', '--mount', '-p', 'hello'];
+    const value = stripMountFlag();
+    expect(value).toBeUndefined();
+    expect(process.argv).toEqual(['node', 'pdlc', '-p', 'hello']);
+  });
+
+  it('returns undefined and splices only the bare flag when --mount is followed by --continue', () => {
+    process.argv = ['node', 'pdlc', '--mount', '--continue'];
+    const value = stripMountFlag();
+    expect(value).toBeUndefined();
+    expect(process.argv).toEqual(['node', 'pdlc', '--continue']);
+  });
+
+  it('returns undefined and splices only the bare flag when --mount is the last argument', () => {
+    process.argv = ['node', 'pdlc', '--mount'];
+    const value = stripMountFlag();
+    expect(value).toBeUndefined();
+    expect(process.argv).toEqual(['node', 'pdlc']);
   });
 });

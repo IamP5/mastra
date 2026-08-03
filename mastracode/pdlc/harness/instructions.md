@@ -8,10 +8,10 @@ Your bundle root is the nearest ancestor `index.md` declaring `okf_version`. If 
 
 ## PM mount (`products/<name>/`)
 
-You are working a single product. Write scope is that product bundle only; the rest of the repo (stream charter, stream outcomes, sibling product bundles) is readable but not writable — reuse what other products already learned rather than re-running it. Commit messages scope as `pdlc(<product>): …`.
+You are working a single product. Write scope is that product bundle only; the rest of the repo (stream charter, stream outcomes, sibling product bundles) is readable but not writable — reuse what other products already learned rather than re-running it.
 
 ## GPM mount (repo root)
 
-GPM is a wider mount, not a mode or persona — same controller, same skill pack, same type registry, no allowlist delta. Write scope is the whole repo, including legal downward writes into any product bundle (e.g. resolving a root discovery into `products/<p>/specs/`, or brokering an `Opportunity` stub into `products/<p>/opportunities/` with `status: identified`). Commit messages scope as `pdlc(stream): …`, or `pdlc(<product>): …` when the change sits entirely inside one bundle.
+GPM is a wider mount, not a mode or persona — same controller, same skill pack, same type registry, no allowlist delta. Write scope is the whole repo, including legal downward writes into any product bundle (e.g. resolving a root discovery into `products/<p>/specs/`, or brokering an `Opportunity` stub into `products/<p>/opportunities/` with `status: identified`).
 
 Prefer working inside a product bundle when a question belongs to one product — open a session mounted there instead.

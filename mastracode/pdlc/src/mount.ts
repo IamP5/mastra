@@ -86,6 +86,32 @@ function isPathInsideOrEqual(child: string, parent: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
+/**
+ * Strips a `--mount <value>` flag out of `process.argv` (in place — the
+ * SDK's `hasHeadlessFlag`/`runMCCli` read `process.argv` directly with
+ * `strict:false`, so a stray `--mount products/x` would otherwise become a
+ * positional headless prompt) and returns the parsed value, if any.
+ *
+ * The following argv element is only treated as the mount's value when it is
+ * defined and does not start with `-` — otherwise `--mount` was given
+ * without a usable value (either it's the last argv element, or the next
+ * element is another flag like `-p`/`--continue`). In that case only the
+ * bare `--mount` flag is spliced out (the following flag, if any, is left
+ * alone for the SDK's own parser) and `undefined` is returned so the caller
+ * can fail fast with a clear error instead of silently swallowing the next
+ * flag or falling through to `selectMount`'s misleading "not a discovered
+ * bundle" message.
+ */
+export function stripMountFlag(): string | undefined {
+  const idx = process.argv.indexOf('--mount');
+  if (idx === -1) return undefined;
+  const next = process.argv[idx + 1];
+  const hasValue = next !== undefined && !next.startsWith('-');
+  const removeCount = hasValue ? 2 : 1;
+  process.argv.splice(idx, removeCount);
+  return hasValue ? next : undefined;
+}
+
 export interface SelectMountArgs {
   repoRoot: string;
   bundles: Mount[];

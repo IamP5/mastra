@@ -27,7 +27,7 @@ import { drainPipedStdin, reopenStdinFromTTY } from '@mastra/code-sdk/utils/stdi
 import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
-import { findRepoRoot, resolveMounts, selectMount } from './mount.js';
+import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from './mount.js';
 import { getCurrentVersion } from './version.js';
 
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
@@ -39,21 +39,6 @@ let tui: MastraTUI | undefined;
 
 function isTruthyEnv(name: string): boolean {
   return ['1', 'true', 'yes', 'on'].includes(process.env[name]?.trim().toLowerCase() ?? '');
-}
-
-/**
- * Strips pdlc-specific flags out of `process.argv` (in place — the SDK's
- * `hasHeadlessFlag`/`runMCCli` read `process.argv` directly with
- * `strict:false`, so a stray `--mount products/x` would otherwise become a
- * positional headless prompt) and returns the parsed `--mount` value, if any.
- */
-function stripMountFlag(): string | undefined {
-  const idx = process.argv.indexOf('--mount');
-  if (idx === -1) return undefined;
-  const value = process.argv[idx + 1];
-  const removeCount = value !== undefined ? 2 : 1;
-  process.argv.splice(idx, removeCount);
-  return value;
 }
 
 /**
@@ -275,7 +260,12 @@ async function main() {
   // Strip pdlc-specific flags out of argv before anything reads it — the
   // SDK's headless arg parser is strict:false, so a stray --mount would
   // otherwise be swallowed as a positional prompt.
+  const hadMountFlag = process.argv.includes('--mount');
   const mountArg = stripMountFlag();
+  if (hadMountFlag && mountArg === undefined) {
+    process.stderr.write('pdlc: --mount requires a path (e.g. --mount products/<name> or --mount .)\n');
+    process.exit(1);
+  }
   const { repoRoot, mount } = await resolveMountOrExit(mountArg);
 
   // Headless runs go through the stock mastracode CLI with the pdlc extras
