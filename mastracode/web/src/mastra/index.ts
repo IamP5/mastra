@@ -46,6 +46,7 @@ import {
   parseCreatedPullRequest,
   subscribeCurrentSessionToPullRequest,
 } from '../web/github/session-subscriptions.js';
+import { createBootTokenGate } from '../web/boot-token.js';
 import { resolvePdlcFold } from '../web/pdlc-fold.js';
 import { createSpaStaticMiddleware, resolveUiDistDir } from '../web/spa-static.js';
 import {
@@ -251,20 +252,37 @@ const prepared = await prepareAgentControllerMount({
     // enabled) covers it; it always passes `/api`, `/web`, `/auth` through.
     const uiDist = resolveUiDistDir();
     const spa = uiDist ? [createSpaStaticMiddleware(uiDist, { runtimeConfig: pdlcFold?.runtimeConfig })] : [];
+    // pdlc-studio per-boot token gate (ticket 17): enabled solely by
+    // PDLC_BOOT_TOKEN being a non-empty env var, independent of the pdlc fold
+    // itself — keyed on the token alone so stock/platform builds (no
+    // PDLC_BOOT_TOKEN) are byte-unaffected. Prepended first: it must run
+    // before the WorkOS gate and the SPA (which answers `/`), and there are
+    // no exempt paths — see boot-token.ts.
+    const bootToken = process.env.PDLC_BOOT_TOKEN;
+    const bootGate = bootToken ? [createBootTokenGate(bootToken)] : [];
+    // Loopback binding for the pdlc-studio prebuilt server: serverOptions.host
+    // takes precedence over MASTRA_HOST in the deployer, so the fold returns
+    // it explicitly rather than relying on the env var alone (an omitted
+    // hostname binds all interfaces). Only set when pdlcFold is truthy — this
+    // must never affect the platform/stock server's bind address.
+    const host = pdlcFold ? { host: process.env.MASTRA_HOST ?? '127.0.0.1' } : {};
     if (!webAuthEnabled || !authProvider) {
-      // Auth disabled: no gate. SPA + CORS only.
-      return { ...(spa.length ? { middleware: spa } : {}), ...cors, ...onError };
+      // Auth disabled: boot gate (if any) + SPA + CORS only.
+      const middleware = [...bootGate, ...spa];
+      return { ...(middleware.length ? { middleware } : {}), ...cors, ...onError, ...host };
     }
 
     // Ordered middleware. The deployer applies these AFTER its context
     // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
+    //   0. bootGate — pdlc-studio per-boot token check (no exempt paths).
     //   1. gate  — validates the WorkOS session, stashes the user, and 401s /
     //              redirects unauthenticated requests. Skips public `/auth/*`.
     //   2. spa   — serves the built UI for everything the server doesn't own.
     return {
-      middleware: [createWebAuthGate(authProvider), ...spa],
+      middleware: [...bootGate, createWebAuthGate(authProvider), ...spa],
       ...cors,
       ...onError,
+      ...host,
     };
   },
 });
