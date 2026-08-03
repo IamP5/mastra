@@ -41,14 +41,18 @@ describe('buildPdlcSubagents', () => {
     expect(instructions).toContain('run:Benchmark:');
   });
 
-  it('allowedControllerTools resolve against real kb tool ids (not just string membership)', () => {
+  it('allowedControllerTools resolve against the real kb_status/kb_commit tool ids (not just string membership)', () => {
     const subagents = buildPdlcSubagents();
     const realToolIds = Object.keys(buildKbTools({ repoRoot: '/fixtures/payments', mount: '/fixtures/payments' }));
+    expect(realToolIds).toContain('kb_status');
+    expect(realToolIds).toContain('kb_commit');
     for (const def of subagents) {
       expect(def.allowedControllerTools ?? []).toEqual(expect.arrayContaining(['kb_status', 'kb_commit']));
-      for (const kbId of realToolIds) {
-        expect(def.allowedControllerTools ?? []).toContain(kbId);
-      }
+      // kb_add_product is deliberately NOT here: it's a stream-scope write
+      // (products/index.md, outside every product mount) that only
+      // pdlc-new-product should call — an AFK research/benchmark subagent
+      // has no business adding a product.
+      expect(def.allowedControllerTools ?? []).not.toContain('kb_add_product');
     }
   });
 

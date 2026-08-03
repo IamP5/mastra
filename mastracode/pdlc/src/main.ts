@@ -19,6 +19,7 @@
  * No token-opt or workflows — those are t0-only.
  */
 import fs from 'node:fs';
+import { createInterface } from 'node:readline/promises';
 
 import { createMastraCode } from '@mastra/code-sdk';
 import { isStreamDestroyedError } from '@mastra/code-sdk/error-classification';
@@ -29,6 +30,7 @@ import { drainPipedStdin, reopenStdinFromTTY } from '@mastra/code-sdk/utils/stdi
 import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
+import { buildInitGreeting, InitInputError, runInitCommand } from './init.js';
 import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from './mount.js';
 import { getCurrentVersion } from './version.js';
 
@@ -78,7 +80,45 @@ process.on('unhandledRejection', reason => {
   handleFatalError(reason instanceof Error ? reason : new Error(String(reason)));
 });
 
-async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | null) {
+/**
+ * `pdlc init` — dispatched from `main()` before any mount resolution (see
+ * the risk note there). Prompts via a real readline interface, scaffolds the
+ * new value stream, then boots the TUI mounted explicitly at the new
+ * repoRoot with the pdlc-init greeting as the first message — never through
+ * `selectMount`'s default precedence, which would auto-mount the sole
+ * product bundle instead of root (mount-trap risk, ticket 10).
+ */
+async function runInitDispatch(): Promise<never> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (question: string): Promise<string> => rl.question(question);
+
+  let result: { repoRoot: string };
+  try {
+    result = await runInitCommand(process.argv.slice(3), { ask });
+  } catch (error) {
+    rl.close();
+    if (error instanceof InitInputError) {
+      process.stderr.write(`pdlc: ${error.message}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+  rl.close();
+
+  const { repoRoot } = result;
+  const greeting = buildInitGreeting();
+
+  // Headless (`pdlc init -p ...`) or no TTY: same fallback the normal piped
+  // path uses, with the pdlc-init greeting as the prompt.
+  if (hasHeadlessFlag(process.argv) || !process.stdin.isTTY) {
+    return runMCCli(greeting, buildPdlcCreateOptions({ repoRoot, mount: repoRoot }));
+  }
+
+  await tuiMain(repoRoot, repoRoot, null, greeting);
+  return process.exit(0);
+}
+
+async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | null, initialMessage?: string) {
   const settings = loadSettings();
   let browserPromise: ReturnType<typeof createBrowserFromSettings> | undefined;
   const loadBrowser = () => {
@@ -143,7 +183,11 @@ async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | nu
     version: getCurrentVersion(),
     inlineQuestions: true,
     githubSignals: result.githubSignals,
-    ...(pipedInput ? { initialMessage: `The following was piped via stdin:\n\n${pipedInput}` } : {}),
+    ...(initialMessage
+      ? { initialMessage }
+      : pipedInput
+        ? { initialMessage: `The following was piped via stdin:\n\n${pipedInput}` }
+        : {}),
   });
   tui.run().catch(error => {
     handleFatalError(error);
@@ -257,6 +301,13 @@ async function main() {
   // free of mount resolution so `--help` never touches the filesystem.
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     return runMCCli();
+  }
+
+  // `pdlc init` is a pre-mount, pre-repo command — it must never reach mount
+  // resolution or `hasHeadlessFlag`/`runMCCli`'s strict:false parser, which
+  // would otherwise swallow "init" as a headless prompt (ticket 10 risk).
+  if (process.argv[2] === 'init') {
+    return runInitDispatch();
   }
 
   // Strip pdlc-specific flags out of argv before anything reads it — the

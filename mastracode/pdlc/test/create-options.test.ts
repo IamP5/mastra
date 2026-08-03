@@ -33,9 +33,10 @@ describe('buildPdlcCreateOptions', () => {
 
   it('wires kb_status/kb_commit and the dirty-tree processor (ticket 06) — feeds both TUI and headless callers', () => {
     const options = buildPdlcCreateOptions({ repoRoot, mount: productMount });
-    expect(Object.keys(options.extraTools)).toEqual(['kb_status', 'kb_commit']);
+    expect(Object.keys(options.extraTools)).toEqual(['kb_status', 'kb_commit', 'kb_add_product']);
     expect(options.extraTools.kb_status.id).toBe('kb_status');
     expect(options.extraTools.kb_commit.id).toBe('kb_commit');
+    expect(options.extraTools.kb_add_product.id).toBe('kb_add_product');
     expect(options.extraInputProcessors).toHaveLength(1);
     expect(options.extraInputProcessors[0]!.id).toBe('pdlc-dirty-tree');
   });
