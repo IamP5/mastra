@@ -18,6 +18,8 @@ import { NewPage } from './domains/chat/NewPage';
 import { ThreadPage } from './domains/chat/ThreadPage';
 import { BoardPage } from './domains/factory/BoardPage';
 import { MetricsPage } from './domains/factory/MetricsPage';
+import { KbPage } from './domains/kb';
+import { isPdlcEnabled } from './runtime-config';
 
 /**
  * Full-page placeholder while `/auth/me` resolves — a shimmer block instead
@@ -88,6 +90,11 @@ export function createAppRoutes(): RouteObject[] {
             { path: 'user/threads/:threadId', element: <ThreadPage /> },
             { path: 'factory/board', element: <BoardPage /> },
             { path: 'factory/metrics', element: <MetricsPage /> },
+            // pdlc-studio only (ticket 12): a splat route so bare `/kb` also
+            // matches (splat = ''). Gated at call time — `isPdlcEnabled()`
+            // reads the injected runtime config, which lands on `window`
+            // before this module's routes are built.
+            ...(isPdlcEnabled() ? [{ path: 'kb/*', element: <KbPage /> }] : []),
             // Legacy Factory pages, folded into the Board.
             { path: 'factory/intake', element: <Navigate to="/factory/board" replace /> },
             { path: 'factory/review', element: <Navigate to="/factory/board" replace /> },

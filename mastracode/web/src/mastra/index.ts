@@ -231,6 +231,7 @@ const prepared = await prepareAgentControllerMount({
       linearReady,
       intakeReady,
       factoryReady,
+      kbRoot: pdlcFold?.runtimeConfig.pdlc.activeMount,
     }),
   ],
   buildServerConfig: () => {

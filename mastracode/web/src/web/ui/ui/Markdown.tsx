@@ -20,6 +20,20 @@ function safeUrl(raw: string): string | null {
   return url;
 }
 
+/**
+ * True when `href` has no scheme, isn't protocol-relative (`//host/...`), and
+ * isn't a pure `#fragment` — i.e. it points at another document relative to
+ * the current one. Used to flag links the KB view (ticket 12) can intercept
+ * and navigate in-app instead of opening a tab; chat transcripts never set
+ * `onInternalLink`, so the attribute is inert there.
+ */
+function isRelativeDocLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  if (trimmed.startsWith('//')) return false;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+}
+
 const marked = new Marked({
   breaks: true,
   gfm: true,
@@ -52,7 +66,11 @@ marked.use({
       const safe = safeUrl(href);
       if (!safe) return inner; // Drop the unsafe link, keep its visible text.
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-      return `<a href="${escapeHtml(safe)}"${titleAttr} target="_blank" rel="noopener noreferrer nofollow">${inner}</a>`;
+      // Relative doc links get a data attribute the KB view (Markdown's
+      // optional onInternalLink) intercepts to navigate in-app instead of
+      // opening a tab. target=_blank + rel stay identical either way.
+      const internalAttr = isRelativeDocLink(safe) ? ` data-internal-href="${escapeHtml(safe)}"` : '';
+      return `<a href="${escapeHtml(safe)}"${titleAttr}${internalAttr} target="_blank" rel="noopener noreferrer nofollow">${inner}</a>`;
     },
     image({ href, title, text }) {
       const safe = safeUrl(href);
@@ -80,6 +98,14 @@ export function renderMarkdown(src: string): string {
 interface MarkdownProps {
   children: string;
   className?: string;
+  /**
+   * When set, clicking a relative doc link (one carrying `data-internal-href`,
+   * see the `link` renderer above) is intercepted: default navigation is
+   * prevented (so no new tab opens, beating `target="_blank"`) and this is
+   * called with the link's href instead. Without this prop the click behaves
+   * exactly as before — chat transcripts, which never pass it, are unaffected.
+   */
+  onInternalLink?: (href: string) => void;
 }
 
 /**
@@ -88,13 +114,23 @@ interface MarkdownProps {
  * tool output, web pages), so raw HTML is neutralized and code spans are
  * escaped before being injected via `dangerouslySetInnerHTML`.
  */
-export function Markdown({ children, className }: MarkdownProps) {
+export function Markdown({ children, className, onInternalLink }: MarkdownProps) {
   const html = renderMarkdown(children);
 
   return (
     <div
       className={`break-words font-sans text-[13.5px] leading-[1.7] [&_a:hover]:underline [&_a]:text-accent1 [&_blockquote]:my-2 [&_blockquote]:border-l-3 [&_blockquote]:border-border1 [&_blockquote]:py-1 [&_blockquote]:pl-3 [&_blockquote]:text-icon3 [&_em]:italic [&_h1]:my-3 [&_h1]:text-[1.3em] [&_h2]:my-3 [&_h2]:text-[1.15em] [&_h3]:my-3 [&_h3]:text-[1.05em] [&_h4]:my-3 [&_h4]:text-[1em] [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-bold [&_h4]:font-bold [&_h1]:leading-tight [&_h2]:leading-tight [&_h3]:leading-tight [&_h4]:leading-tight [&_hr]:my-3 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border1 [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:pl-6 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-[0.4em] [&_strong]:font-bold [&_ul]:my-2 [&_ul]:pl-6 ${className ?? ''}`}
       dangerouslySetInnerHTML={{ __html: html }}
+      onClick={
+        onInternalLink
+          ? e => {
+              const anchor = (e.target as Element).closest?.('a[data-internal-href]');
+              if (!anchor) return;
+              e.preventDefault();
+              onInternalLink(anchor.getAttribute('data-internal-href') ?? '');
+            }
+          : undefined
+      }
     />
   );
 }

@@ -15,6 +15,7 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 
 import { buildConfigRoutes } from './config-routes.js';
 import { buildFsRoutes } from './fs-routes.js';
+import { buildKbRoutes } from './kb-routes.js';
 import {
   assertReplicaStableStateSecret,
   getGithubFeatureDiagnostics,
@@ -65,6 +66,13 @@ export interface WebApiRoutesDeps {
    * synchronous.
    */
   factoryReady: boolean;
+  /**
+   * Root directory the KB tree/file routes may browse (the active session's
+   * mount). Fail-soft: when absent the KB routes are omitted entirely and the
+   * stock surface is byte-identical. Resolved via `resolvePdlcFold()`
+   * (`src/web/pdlc-fold.ts`) — never the fs-browse root or the home directory.
+   */
+  kbRoot?: string;
 }
 
 /**
@@ -319,6 +327,7 @@ async function runIssueTriage(
  *   - config routes (provider/API-key/model-pack/OM management)
  *   - github routes (only when `githubReady`)
  *   - linear routes (only when `linearReady`)
+ *   - kb routes (only when `kbRoot` is set)
  */
 export function assembleWebApiRoutes(deps: WebApiRoutesDeps): ApiRoute[] {
   return [
@@ -334,5 +343,6 @@ export function assembleWebApiRoutes(deps: WebApiRoutesDeps): ApiRoute[] {
     ...(deps.linearReady ? buildLinearRoutes({ baseUrl: deps.publicOrigin }) : []),
     ...(deps.intakeReady ? buildIntakeRoutes() : []),
     ...(deps.factoryReady ? buildFactoryRoutes() : []),
+    ...(deps.kbRoot ? buildKbRoutes({ root: deps.kbRoot }) : []),
   ];
 }

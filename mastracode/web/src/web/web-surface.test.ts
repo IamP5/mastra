@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./sandbox-reattach-registration', () => ({ registerSandboxReattach: () => {} }));
 vi.mock('./linear/db', () => ({ ensureLinearDbReady: vi.fn().mockResolvedValue(undefined) }));
 
-import { buildIssueTriagePrompt, resolveLinearReady } from './web-surface';
+import { assembleWebApiRoutes, buildIssueTriagePrompt, resolveLinearReady } from './web-surface';
+import type { WebApiRoutesDeps } from './web-surface';
 
 // ── Linear-only state-secret deploy scenario ─────────────────────────────
 // Linear's OAuth `state` is signed with the secret shared with the GitHub
@@ -85,5 +86,32 @@ describe('resolveLinearReady startup guard', () => {
 
   it('returns false without throwing when the Linear feature is off', async () => {
     await expect(resolveLinearReady()).resolves.toBe(false);
+  });
+});
+
+describe('assembleWebApiRoutes kb routes (fail-soft)', () => {
+  function baseDeps(overrides: Partial<WebApiRoutesDeps> = {}): WebApiRoutesDeps {
+    return {
+      controller: {} as WebApiRoutesDeps['controller'],
+      authStorage: {} as WebApiRoutesDeps['authStorage'],
+      publicOrigin: 'http://localhost:4111',
+      githubReady: false,
+      linearReady: false,
+      intakeReady: false,
+      factoryReady: false,
+      ...overrides,
+    };
+  }
+
+  it('omits the kb routes when kbRoot is absent (stock surface unaffected)', () => {
+    const routes = assembleWebApiRoutes(baseDeps());
+    expect(routes.some(r => r.path === '/web/kb/tree')).toBe(false);
+    expect(routes.some(r => r.path === '/web/kb/file')).toBe(false);
+  });
+
+  it('includes the kb routes when kbRoot is set', () => {
+    const routes = assembleWebApiRoutes(baseDeps({ kbRoot: '/tmp/kb-root' }));
+    expect(routes.some(r => r.path === '/web/kb/tree')).toBe(true);
+    expect(routes.some(r => r.path === '/web/kb/file')).toBe(true);
   });
 });

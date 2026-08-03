@@ -43,7 +43,7 @@ export function resolveFsRoot(root?: string): string {
 }
 
 /** True when `candidate` is `root` or nested under it. */
-function isWithinRoot(candidate: string, root: string): boolean {
+export function isWithinRoot(candidate: string, root: string): boolean {
   if (candidate === root) return true;
   const rootWithSep = root.endsWith(sep) ? root : root + sep;
   return candidate.startsWith(rootWithSep);
@@ -55,7 +55,7 @@ function isWithinRoot(candidate: string, root: string): boolean {
  * the root or does not exist. Used so a symlink inside the root that points
  * outside it cannot be browsed or selected.
  */
-async function realPathWithinRoot(candidate: string, root: string): Promise<string | null> {
+export async function realPathWithinRoot(candidate: string, root: string): Promise<string | null> {
   try {
     const real = await realpath(candidate);
     return isWithinRoot(real, root) ? real : null;
