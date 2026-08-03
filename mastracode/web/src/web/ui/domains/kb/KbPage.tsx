@@ -28,7 +28,11 @@ export function KbPage() {
   const handleInternalLink = (href: string) => {
     if (!docPath) return;
     const resolved = resolveInternalKbLink(docPath, href);
-    if (!resolved) return; // Not a .md target — let default anchor behavior stand.
+    // Markdown's isRelativeDocLink already restricts data-internal-href to
+    // relative .md targets, so this only fires for a link this handler can't
+    // resolve to a KB doc path (e.g. resolveInternalKbLink rejects it) —
+    // defensive no-op, nothing left to intercept.
+    if (!resolved) return;
     navigate(`/kb/${resolved}`);
   };
 

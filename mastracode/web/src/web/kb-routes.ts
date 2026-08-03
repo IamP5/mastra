@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, resolve, sep } from 'node:path';
 
 import { registerApiRoute } from '@mastra/core/server';
@@ -100,6 +100,19 @@ async function resolveKbPath(
     return { ok: false, status: 403, error: 'Path is outside the KB root' };
   }
 
+  // Enforce the same visibility rules as the tree endpoint (buildKbTreeEntries)
+  // BEFORE the filesystem is touched: dot-segments and non-.md files are
+  // invisible in `/web/kb/tree`, so the file endpoint must 404 — not 403 — on
+  // them too, or it would reveal (by status code) that hidden entries exist.
+  // `..`/absolute escapes are already ruled out above, so a leading `.`
+  // segment here is a hidden entry, not a traversal attempt.
+  const segments = relPath.split('/');
+  const hasDotSegment = segments.some(segment => segment.startsWith('.'));
+  const lastSegment = segments[segments.length - 1] ?? '';
+  if (hasDotSegment || !lastSegment.endsWith('.md')) {
+    return { ok: false, status: 404, error: 'Not found' };
+  }
+
   const real = await realPathWithinRoot(candidate, root);
   if (real) return { ok: true, real };
 
@@ -124,13 +137,30 @@ async function resolveKbPath(
  * fs-browse root) — callers resolve it from `resolvePdlcFold()`.
  */
 export function buildKbRoutes(options: { root: string }): ApiRoute[] {
-  const root = resolve(options.root);
+  const configuredRoot = resolve(options.root);
+  // Resolve the root through symlinks once (memoized) so every confinement
+  // check downstream compares real paths — same intent as `listDirectory`'s
+  // `resolvedRoot` in fs-routes.ts. Without this, a root that is itself
+  // reached through a symlink (e.g. macOS's `/var` -> `/private/var`) makes
+  // every later `isWithinRoot`/`realPathWithinRoot` comparison against a
+  // realpath'd candidate fail spuriously, since the candidate's real path
+  // and the unresolved root no longer share a prefix.
+  //
+  // This uses `realpath` directly rather than `realPathWithinRoot(root, root)`:
+  // the latter's containment check compares the *resolved* candidate against
+  // the *unresolved* root, which — for this exact symlinked-root case — never
+  // matches (there's nothing to "contain": root is trivially within itself
+  // regardless of symlinks), so it would always fall through to the
+  // unresolved fallback and silently reproduce the bug this fix exists to
+  // close.
+  const rootPromise: Promise<string> = realpath(configuredRoot).catch(() => configuredRoot);
 
   return [
     registerApiRoute('/web/kb/tree', {
       method: 'GET',
       requiresAuth: false,
       handler: async c => {
+        const root = await rootPromise;
         try {
           const entries = await buildKbTreeEntries(root, root);
           const tree: KbTree = { root, entries };
@@ -145,6 +175,7 @@ export function buildKbRoutes(options: { root: string }): ApiRoute[] {
       method: 'GET',
       requiresAuth: false,
       handler: async c => {
+        const root = await rootPromise;
         const relPath = c.req.query('path');
         if (!relPath) return c.json({ error: 'Missing required query param: path' }, 400);
 

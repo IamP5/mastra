@@ -21,17 +21,22 @@ function safeUrl(raw: string): string | null {
 }
 
 /**
- * True when `href` has no scheme, isn't protocol-relative (`//host/...`), and
- * isn't a pure `#fragment` — i.e. it points at another document relative to
- * the current one. Used to flag links the KB view (ticket 12) can intercept
- * and navigate in-app instead of opening a tab; chat transcripts never set
- * `onInternalLink`, so the attribute is inert there.
+ * True when `href` has no scheme, isn't protocol-relative (`//host/...`),
+ * isn't a pure `#fragment`, and — once any trailing `#fragment`/`?query` is
+ * stripped — points at a `.md` file. Used to flag links the KB view (ticket
+ * 12) can actually intercept and navigate in-app instead of opening a tab;
+ * chat transcripts never set `onInternalLink`, so the attribute is inert
+ * there. Non-.md relative links (images, PDFs, other files) keep plain
+ * anchor behavior instead of being `preventDefault()`'d into a dead click —
+ * the KB view has nothing to navigate them to.
  */
 function isRelativeDocLink(href: string): boolean {
   const trimmed = href.trim();
   if (!trimmed || trimmed.startsWith('#')) return false;
   if (trimmed.startsWith('//')) return false;
-  return !/^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+  const path = trimmed.split(/[#?]/, 1)[0] ?? '';
+  return path.endsWith('.md');
 }
 
 const marked = new Marked({

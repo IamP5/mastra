@@ -31,6 +31,23 @@ describe('Markdown', () => {
 
       expect(onInternalLink).not.toHaveBeenCalled();
     });
+
+    it('leaves a relative non-.md link untouched: no attribute, no interception, default not prevented', async () => {
+      const onInternalLink = vi.fn();
+      render(<Markdown onInternalLink={onInternalLink}>{'[img](assets/diagram.png)'}</Markdown>);
+
+      const link = screen.getByRole('link', { name: 'img' });
+      expect(link).not.toHaveAttribute('data-internal-href');
+
+      let clickEvent: MouseEvent | undefined;
+      link.addEventListener('click', e => {
+        clickEvent = e;
+      });
+      await userEvent.click(link);
+
+      expect(onInternalLink).not.toHaveBeenCalled();
+      expect(clickEvent?.defaultPrevented).toBe(false);
+    });
   });
 
   describe('given onInternalLink is not set', () => {

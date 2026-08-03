@@ -18,11 +18,14 @@ function buildApp(kbRoot: string) {
 }
 
 beforeEach(async () => {
-  // realpath: macOS's tmpdir() is under a symlink (`/var` -> `/private/var`),
-  // and the confinement checks compare *real* paths — resolve once up front
-  // so `root` matches what `realPathWithinRoot` returns for paths under it.
-  root = await realpath(await mkdtemp(join(tmpdir(), 'kb-routes-')));
-  outsideDir = await realpath(await mkdtemp(join(tmpdir(), 'kb-routes-outside-')));
+  // Deliberately NOT realpath'd: macOS's tmpdir() is under a symlink
+  // (`/var` -> `/private/var`), and `buildKbRoutes` is responsible for
+  // realpath'ing the configured root itself before any confinement check
+  // runs. Keeping the raw mkdtemp path here exercises that regression —
+  // pre-normalizing it in the fixture would mask a root that isn't realpath'd
+  // internally.
+  root = await mkdtemp(join(tmpdir(), 'kb-routes-'));
+  outsideDir = await mkdtemp(join(tmpdir(), 'kb-routes-outside-'));
 
   // Fixture layout:
   //   root/
@@ -59,7 +62,10 @@ describe('GET /web/kb/tree', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
 
-    expect(body.root).toBe(root);
+    // The route realpaths the configured root before use (regression guard:
+    // `root` here is deliberately the raw, potentially-symlinked mkdtemp
+    // path — see the beforeEach comment), so compare against the real path.
+    expect(body.root).toBe(await realpath(root));
     const names = body.entries.map((e: any) => e.name);
     expect(names).not.toContain('notes.txt');
     expect(names).not.toContain('.hidden');
@@ -127,6 +133,29 @@ describe('GET /web/kb/file', () => {
     const app = buildApp(root);
     const res = await app.request('/web/kb/file?path=does-not-exist.md');
     expect(res.status).toBe(404);
+  });
+
+  // Findings 1 & 4 (same defect): the file endpoint must refuse anything the
+  // tree endpoint would never list — dot-segments and non-.md files — with
+  // 404, not 403, so the response reveals nothing about hidden entries that
+  // wouldn't already be revealed by /web/kb/tree.
+  describe('visibility parity with /web/kb/tree', () => {
+    it.each([
+      ['a dotfile at the root', '.env'],
+      ['a nested path under a dot-directory', '.pdlc/local/x.md'],
+      ['a dotfile inside another dot-directory', '.git/config'],
+      ['a non-markdown file', 'notes.txt'],
+    ])('404s on %s (%s)', async (_label, path) => {
+      const app = buildApp(root);
+      const res = await app.request(`/web/kb/file?path=${encodeURIComponent(path)}`);
+      expect(res.status).toBe(404);
+    });
+
+    it('still 200s on a listed markdown file', async () => {
+      const app = buildApp(root);
+      const res = await app.request('/web/kb/file?path=discovery/a.md');
+      expect(res.status).toBe(200);
+    });
   });
 });
 
