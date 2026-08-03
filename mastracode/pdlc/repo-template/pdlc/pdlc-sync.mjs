@@ -19,6 +19,7 @@
 //   node .pdlc/pdlc-sync.mjs recover [--json]
 //   node .pdlc/pdlc-sync.mjs push [--json]
 //   node .pdlc/pdlc-sync.mjs status [--json] [--scope <mount-rel>]
+//   node .pdlc/pdlc-sync.mjs tracker [--json] [--set owner/repo]
 //   node .pdlc/pdlc-sync.mjs stop-guard         (reads HookStdinStop JSON from stdin)
 //   node .pdlc/pdlc-sync.mjs guard-git          (reads HookStdinToolEvent JSON from stdin)
 //
@@ -108,6 +109,7 @@ export function parseSyncYaml(root) {
     pull: parsed.pull ?? 'rebase',
     push: parsed.push ?? 'every-commit',
     push_retry: parsed.push_retry ?? 1,
+    tracker: parsed.tracker ?? 'none',
   };
 }
 
@@ -427,9 +429,29 @@ export async function cmdCommit(root, { scope, intent, body }) {
         if (!type) return null;
         const id = path.basename(p, '.md');
         const verb = deriveVerbForDoc({ type, before, after });
-        return { relPath: p, type, id, verb };
+        return { relPath: p, type, id, verb, before, after };
       })
       .filter(Boolean);
+
+    // 4b. Ready-edge guard: `grilled -> ready` on a Spec is the single
+    // human-only edge in the system (it commits engineering capacity) — the
+    // agent transaction path must never be able to flip it, whether by
+    // editing an existing Spec (before?.status !== 'ready') or by adding a
+    // brand-new Spec already at `ready`, or via a rename (before == null in
+    // both cases, so this catches both bypasses uniformly). A human's own
+    // flip still lands — not through this path, but through
+    // cmdSessionInit's dirty+green auto-recover commit, which never calls
+    // cmdCommit. This is deliberately agent-path-only, not an okf-check
+    // rule: a ready Spec is conformant world-state; the question is only
+    // who is allowed to author the transition.
+    const readyEdgeFlip = docs.find((d) => d.type === 'Spec' && d.after?.status === 'ready' && d.before?.status !== 'ready');
+    if (readyEdgeFlip) {
+      return {
+        ok: false,
+        state: 'refused',
+        reason: `marking a Spec "ready" is the PM's call — they flip it themselves outside kb_commit (${readyEdgeFlip.relPath})`,
+      };
+    }
 
     const info = deriveCommitInfo({ root, scope, docs, intent });
     if (info.refuse) {
@@ -673,6 +695,51 @@ export async function cmdRecover(root) {
 }
 
 // ---------------------------------------------------------------------------
+// tracker — self-committing get/set for sync.yaml's `tracker: owner/repo`.
+//
+// pm-handoff needs to read and record the tracker repo, but `.pdlc/` sits
+// outside a PM mount's `readOnlyPaths` boundary, so an agent fs-write to
+// sync.yaml is blocked, and cmdCommit's step 1 hard-refuses any dirty path
+// outside the mount anyway. This subcommand is the only viable path: it
+// writes and commits `.pdlc/sync.yaml` itself, entirely outside cmdCommit's
+// mount-scoped flow.
+// ---------------------------------------------------------------------------
+
+const TRACKER_REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+
+export function cmdTracker(root, { set } = {}) {
+  if (set === undefined) {
+    const syncCfg = parseSyncYaml(root);
+    return { ok: true, tracker: syncCfg.tracker };
+  }
+
+  if (!TRACKER_REPO_RE.test(set)) {
+    return { ok: false, state: 'refused', reason: `tracker must look like "owner/repo", got "${set}"` };
+  }
+
+  const lockPath = acquireLock(root);
+  try {
+    const syncYamlPath = path.join(root, '.pdlc', 'sync.yaml');
+    const text = fs.readFileSync(syncYamlPath, 'utf8');
+    const nextText = /^tracker: .*$/m.test(text)
+      ? text.replace(/^tracker: .*$/m, `tracker: ${set}`)
+      : `${text.endsWith('\n') ? text : `${text}\n`}tracker: ${set}\n`;
+    fs.writeFileSync(syncYamlPath, nextText);
+
+    runGit(root, ['add', '--', '.pdlc/sync.yaml']);
+    const subject = buildSubject('stream', 'update', 'tooling', 'sync');
+    runGit(root, ['commit', '-m', subject], { env: committerEnv() });
+
+    const syncCfg = parseSyncYaml(root);
+    const pushResult = syncCfg.push === 'every-commit' ? tryPush(root, syncCfg) : { pushed: false, reason: 'cadence-deferred' };
+
+    return { ok: true, state: 'ok', tracker: set, subject, pushed: pushResult.pushed, pushReason: pushResult.reason };
+  } finally {
+    releaseLock(lockPath);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // status
 // ---------------------------------------------------------------------------
 
@@ -768,6 +835,7 @@ function parseArgs(argv) {
     else if (a === '--scope') opts.scope = argv[++i];
     else if (a === '--intent') opts.intent = argv[++i];
     else if (a === '--body') opts.body = argv[++i];
+    else if (a === '--set') opts.set = argv[++i];
     else opts._.push(a);
   }
   return opts;
@@ -803,6 +871,11 @@ async function main() {
       }
       case 'status': {
         const result = await cmdStatus(root, { scope: opts.scope });
+        console.log(JSON.stringify(result));
+        return;
+      }
+      case 'tracker': {
+        const result = cmdTracker(root, { set: opts.set });
         console.log(JSON.stringify(result));
         return;
       }

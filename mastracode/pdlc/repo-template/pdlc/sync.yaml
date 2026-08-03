@@ -4,3 +4,4 @@ branch: main
 pull: rebase
 push: every-commit
 push_retry: 1
+tracker: none

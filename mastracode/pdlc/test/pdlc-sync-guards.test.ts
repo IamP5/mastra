@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
-import { cleanupSyncRepo, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
+import { cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
 
@@ -102,5 +103,45 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     expect(() => guardGit({})).not.toThrow();
     expect(() => guardGit({ tool_input: {} })).not.toThrow();
     expect(guardGit({}).decision).toBeUndefined();
+  });
+});
+
+describe('pdlc-sync: cmdTracker — self-committing get/set for sync.yaml\'s "tracker" key', () => {
+  it('get defaults to "none" on a freshly-bootstrapped repo', () => {
+    repo = makeSyncRepo();
+    const result = cmdTracker(repo.repoRoot, {});
+    expect(result).toEqual({ ok: true, tracker: 'none' });
+  });
+
+  it('set writes the key, self-commits with the exact subject, and stages only .pdlc/sync.yaml', () => {
+    repo = makeSyncRepo();
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = cmdTracker(repo.repoRoot, { set: 'acme/checkout' });
+    expect(result.ok).toBe(true);
+    expect(result.tracker).toBe('acme/checkout');
+    expect(result.subject).toBe('pdlc(stream): update tooling sync');
+    expect(gitLogSubjects(repo.repoRoot)[0]).toBe('pdlc(stream): update tooling sync');
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).not.toBe(before);
+
+    const changedFiles = execFileSync('git', ['diff', '--name-only', `${before}..${after}`], { cwd: repo.repoRoot, encoding: 'utf8' }).trim().split('\n');
+    expect(changedFiles).toEqual(['.pdlc/sync.yaml']);
+
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^tracker: acme\/checkout$/m);
+    expect(cmdTracker(repo.repoRoot, {}).tracker).toBe('acme/checkout');
+  });
+
+  it('refuses a malformed repo shape, and leaves HEAD unchanged', () => {
+    repo = makeSyncRepo();
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = cmdTracker(repo.repoRoot, { set: 'not-a-valid-repo' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).toBe(before);
   });
 });

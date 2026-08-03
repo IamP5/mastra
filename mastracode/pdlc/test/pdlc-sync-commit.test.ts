@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { acquireLock, cmdCommit, cmdRecover } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { acquireLock, cmdCommit, cmdRecover, cmdSessionInit } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlPush, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
@@ -342,6 +342,89 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     expect(result.state).toBe('needs-you');
     expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
     expect(headSha(repo.repoRoot)).toBe(before);
+  });
+});
+
+describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is human-only)', () => {
+  const specRel = 'products/checkout/specs/cross-product-adoption.md';
+
+  it('a staged grilled -> ready flip on an existing Spec refuses, HEAD unchanged', async () => {
+    repo = makeSyncRepo();
+
+    // draft -> grilled is a normal, agent-flippable transition.
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: draft', 'status: grilled'));
+    const grill = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(grill.ok, JSON.stringify(grill)).toBe(true);
+
+    const before = headSha(repo.repoRoot);
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/PM's call/);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
+
+  it('a brand-new Spec added already at status: ready refuses too (before == null bypass)', async () => {
+    repo = makeSyncRepo();
+    const before = headSha(repo.repoRoot);
+
+    const newSpecRel = 'products/checkout/specs/new-ready-spec.md';
+    writeFile(
+      repo.repoRoot,
+      newSpecRel,
+      [
+        '---',
+        'type: Spec',
+        'title: "New already-ready spec"',
+        'description: "Should never land via cmdCommit"',
+        'status: ready',
+        'discovery: ../discoveries/competitor-tracking/discovery.md',
+        'opportunity: ../opportunities/competitor-blindness.md',
+        'solution: ../discoveries/competitor-tracking/solutions/01-scheduled-sweep.md',
+        '---',
+        '',
+        '## Problem',
+        '',
+        '## Chosen solution',
+        '',
+        '## Risk table',
+        '',
+        '## Scope',
+        '',
+        '## Backlog slices',
+        '',
+      ].join('\n'),
+    );
+    writeFile(
+      repo.repoRoot,
+      'products/checkout/specs/index.md',
+      readFile(repo.repoRoot, 'products/checkout/specs/index.md') + '* [New already-ready spec](./new-ready-spec.md) - opportunity spec\n',
+    );
+
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/PM's call/);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
+
+  it('the human path stays open: a raw ready flip lands via cmdSessionInit dirty+green auto-recover', async () => {
+    repo = makeSyncRepo();
+
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: draft', 'status: grilled'));
+    const grill = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(grill.ok, JSON.stringify(grill)).toBe(true);
+
+    // The PM flips it themselves, outside kb_commit entirely — modeled here
+    // as a raw working-tree edit, never a raw `git commit`.
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+
+    const result = await cmdSessionInit(repo.repoRoot);
+    expect(result.state).toBe('local-only'); // remote: none in this fixture
+    expect(result.recovery).toBe('recovered');
+    expect(gitLogSubjects(repo.repoRoot)[0]).toBe('pdlc(stream): recover uncommitted work');
+    expect(readFile(repo.repoRoot, specRel)).toMatch(/status: ready/);
   });
 });
 
