@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../../../../../shared/api/config';
 import { queryKeys } from '../../../../../shared/api/keys';
+import { getRuntimeConfig, isPdlcEnabled } from '../../../runtime-config';
 import { useToast } from '../../../ui/toast';
 import { createWorktree, deleteWorktree } from '../services/github';
 import type { Project, Worktree } from '../services/projects';
@@ -9,6 +10,7 @@ import {
   factoryWorktrees,
   loadProjects,
   removeWorktree,
+  selectedProductMount,
   selectedWorktree,
   selectWorktree,
   upsertWorktree,
@@ -43,6 +45,16 @@ export function deriveProjectPath(project: Project | null | undefined): string {
   // worktree branched from HEAD, so a GitHub project without a selected
   // workspace has no project path (and no enabled chat session).
   if (project.source === 'github') return selectedWorktree(project)?.worktreePath ?? '';
+  // pdlc-studio only (ticket 15): the product/value-stream axis. Only the
+  // local project bound to the repo root ever re-derives to a product mount
+  // — any other local project (and every GitHub project, guarded above)
+  // stays byte-identical to stock. Trim trailing slashes before comparing:
+  // repoRoot and project.path both come from the server but may differ by a
+  // trailing slash.
+  const pdlc = isPdlcEnabled() ? getRuntimeConfig().pdlc : undefined;
+  if (pdlc && project.path && project.path.replace(/\/+$/, '') === pdlc.repoRoot.replace(/\/+$/, '')) {
+    return selectedProductMount(project) ?? project.path;
+  }
   return project.path ?? '';
 }
 

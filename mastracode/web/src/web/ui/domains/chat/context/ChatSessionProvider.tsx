@@ -7,6 +7,7 @@ import { SkeletonRows } from '../../../ui';
 // that consume this chat context, so importing them here would create cycles.
 import { useWebAuth } from '../../auth/hooks/useWebAuth';
 import { userSessionResourceId } from '../../auth/services/auth';
+import { getRuntimeConfig, isPdlcEnabled } from '../../../runtime-config';
 import { useActiveProjectContext } from '../../workspaces/context/ActiveProjectProvider';
 import { deriveProjectPath } from '../../workspaces/hooks/useWorkspaces';
 import { findUserSessionByThreadId } from '../../workspaces/services/projects';
@@ -49,13 +50,28 @@ export function ChatSessionProvider({
   } else {
     const projectPath = deriveProjectPath(activeProject);
     const isGithubProject = activeProject?.source === 'github';
+    // pdlc-studio only (ticket 15): a product session needs `readOnlyPaths`
+    // set to the repo root so the SDK's readable set (basePath ∪
+    // allowedPaths ∪ readOnlyPaths, ticket 01) still covers repo-wide reads
+    // — the fold's boot-time `initialState` only seeds the boot activeMount,
+    // which is wrong for any other mount a session addresses. Root selection
+    // (mount === repoRoot) needs no extra read access. Mirrors the exact
+    // computation in `src/web/pdlc-fold.ts` (`initialState.readOnlyPaths`).
+    const pdlc = isPdlcEnabled() ? getRuntimeConfig().pdlc : undefined;
+    const repoRoot = pdlc?.repoRoot;
+    const pdlcApplies =
+      !!repoRoot && !isGithubProject && !!activeProject?.path && activeProject.path.replace(/\/+$/, '') === repoRoot.replace(/\/+$/, '');
     sessionContextValue = {
       resourceId,
       // GitHub projects have no repo-root session anymore — without a factory
       // worktree there is nothing to bind a session to.
       sessionEnabled: sessionEnabled && (!isGithubProject || Boolean(projectPath)),
       projectPath,
-      projectState: isGithubProject ? { githubProjectId: activeProject.githubProjectId } : undefined,
+      projectState: isGithubProject
+        ? { githubProjectId: activeProject.githubProjectId }
+        : pdlcApplies && repoRoot
+          ? { readOnlyPaths: projectPath === repoRoot ? [] : [repoRoot] }
+          : undefined,
       baseUrl,
       kind: isGithubProject ? 'factory' : 'user',
       threadBasePath: '/threads',

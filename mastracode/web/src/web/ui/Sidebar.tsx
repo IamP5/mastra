@@ -9,7 +9,13 @@ import { useApiConfig } from '../../shared/api/config';
 import { redirectToLogout, useWebAuth } from './domains/auth';
 import { ThreadList, useChatConnection, useChatTranscript } from './domains/chat';
 import { FactorySection } from './domains/factory';
-import { ProjectSwitcher, useActiveProjectContext, UserSessionsSection, WorkspacesSection } from './domains/workspaces';
+import {
+  ProductSwitcher,
+  ProjectSwitcher,
+  useActiveProjectContext,
+  UserSessionsSection,
+  WorkspacesSection,
+} from './domains/workspaces';
 import { useOverlays } from './lib/overlays';
 import { isPdlcEnabled } from './runtime-config';
 
@@ -35,6 +41,7 @@ export function Sidebar() {
       className={`fixed inset-y-0 left-0 z-40 flex h-full w-[82vw] max-w-[300px] shrink-0 flex-col gap-4 border-r border-border1 bg-surface2 p-3 shadow-lg transition-transform duration-200 md:static md:z-auto md:w-full md:max-w-none md:translate-x-0 md:border-r-0 md:bg-transparent md:shadow-none ${open ? 'translate-x-0' : '-translate-x-full'}`}
     >
       <ProjectSwitcher />
+      {isPdlcEnabled() ? <ProductSwitcher /> : null}
       {isPdlcEnabled() ? <KbLink /> : null}
       {isGithubProject ? (
         <>

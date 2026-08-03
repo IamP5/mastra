@@ -12,7 +12,7 @@
  * workspace factory reads it to resolve the working directory.
  */
 
-import { getStorageKey } from '../../../runtime-config';
+import { getRuntimeConfig, getStorageKey } from '../../../runtime-config';
 import type { MaterializeResult } from './github';
 
 /**
@@ -97,6 +97,16 @@ export interface Project {
    * the project has no factory worktree yet.
    */
   selectedWorktreePath?: string;
+  /**
+   * pdlc-studio only (ticket 15): the selected product/value-stream mount
+   * (an absolute path from `RuntimeConfig.pdlc.mounts`, or the repo root for
+   * the "all products" GPM view) for the local project bound to the repo
+   * root. Generalizes `selectedWorktreePath` — a client-side selection on
+   * this record, not a new store. Ignored for GitHub projects and for any
+   * local project other than the one at `pdlc.repoRoot` (see
+   * `selectedProductMount`).
+   */
+  selectedProductPath?: string;
   /**
    * Active feature branch + worktree for a GitHub project, persisted after a
    * worktree is created so a re-opened project rebinds the same worktree
@@ -344,6 +354,37 @@ export function selectWorktree(project: Project, worktreePath: string): Project 
   const updated: Project = { ...project, selectedWorktreePath: worktreePath };
   updateProject(updated);
   return updated;
+}
+
+/**
+ * pdlc-studio only (ticket 15): persist the selected product mount for a
+ * project and return the updated project. Mirrors `selectWorktree` — the
+ * derived session path only changes for NEW sessions (`deriveProjectPath`
+ * re-derives it on every render); it never mutates an existing session's
+ * scope. `path` is either a product mount or the repo root (the "all
+ * products" GPM selection).
+ */
+export function selectProduct(project: Project, path: string): Project {
+  const updated: Project = { ...project, selectedProductPath: path };
+  updateProject(updated);
+  return updated;
+}
+
+/**
+ * pdlc-studio only (ticket 15): the mount a project's new sessions should
+ * bind to, validated against the live `RuntimeConfig.pdlc.mounts` list (plus
+ * the repo root, which is always a valid selection — the GPM view). A stale
+ * selection (mount removed/renamed since it was persisted) falls back to
+ * `pdlc.activeMount` rather than addressing a mount that no longer exists.
+ * Returns `undefined` when pdlc is disabled — callers must gate on
+ * `isPdlcEnabled()` first.
+ */
+export function selectedProductMount(project: Project): string | undefined {
+  const pdlc = getRuntimeConfig().pdlc;
+  if (!pdlc) return undefined;
+  const selected = project.selectedProductPath;
+  if (selected === pdlc.repoRoot || pdlc.mounts.some(mount => mount.path === selected)) return selected;
+  return pdlc.activeMount;
 }
 
 /**

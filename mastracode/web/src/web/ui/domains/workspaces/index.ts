@@ -1,6 +1,7 @@
 export { DirectoryBrowser } from './components/DirectoryPicker';
 export { EmptyProjectState } from './components/EmptyProjectState';
 export { GithubConnectModal } from './components/GithubConnectModal';
+export { ProductSwitcher } from './components/ProductSwitcher';
 export { ProjectsModal } from './components/ProjectsModal';
 export { ProjectSwitcher } from './components/ProjectSwitcher';
 export { UserSessionsSection } from './components/UserSessionsSection';
