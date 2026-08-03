@@ -902,7 +902,7 @@ export function derivePhase(discoveryDoc, { opportunityDoc, questions, solutions
   const openRefreshQuestion = questions.some(
     (q) => q.frontmatter?.status === 'open' && REFRESH_QUESTION_RE.test(path.posix.basename(q.path)),
   );
-  if (openRefreshQuestion || refreshFired) {
+  if (openRefreshQuestion && refreshFired) {
     return 'mapping';
   }
 

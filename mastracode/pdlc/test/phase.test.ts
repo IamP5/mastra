@@ -93,14 +93,28 @@ describe('derivePhase — framing', () => {
 });
 
 describe('derivePhase — mapping', () => {
-  it('fires on an open refresh-opportunity-space question', () => {
-    const ctx = { ...clearedCtx(), questions: [question('discoveries/d/questions/10-refresh-opportunity-space.md', 'open')] };
+  it('fires when an open refresh-opportunity-space question coincides with a fired refresh trigger', () => {
+    const ctx = {
+      ...clearedCtx(),
+      questions: [question('discoveries/d/questions/10-refresh-opportunity-space.md', 'open')],
+      refreshFired: true,
+    };
     expect(derivePhase(discovery('active'), ctx)).toBe('mapping');
   });
 
-  it('fires when refreshFired is true even with no open refresh question', () => {
-    const ctx = { ...clearedCtx(), refreshFired: true };
-    expect(derivePhase(discovery('active'), ctx)).toBe('mapping');
+  it('does not fire on refreshFired alone with no open refresh question (falls through to solutioning)', () => {
+    const ctx = { ...clearedCtx(), solutions: [], refreshFired: true };
+    expect(derivePhase(discovery('active'), ctx)).toBe('solutioning');
+  });
+
+  it('does not fire on an open refresh question alone with refreshFired false (falls through to solutioning)', () => {
+    const ctx = {
+      ...clearedCtx(),
+      solutions: [],
+      questions: [question('discoveries/d/questions/10-refresh-opportunity-space.md', 'open')],
+      refreshFired: false,
+    };
+    expect(derivePhase(discovery('active'), ctx)).toBe('solutioning');
   });
 });
 
@@ -208,7 +222,12 @@ describe('derivePhase — predicate ordering collisions (first match wins)', () 
   });
 
   it('mapping beats solutioning when both would otherwise apply', () => {
-    const ctx = { ...clearedCtx(), refreshFired: true, solutions: [solution('s/01.md', 'candidate')] };
+    const ctx = {
+      ...clearedCtx(),
+      questions: [question('discoveries/d/questions/10-refresh-opportunity-space.md', 'open')],
+      refreshFired: true,
+      solutions: [solution('s/01.md', 'candidate')],
+    };
     expect(derivePhase(discovery('active'), ctx)).toBe('mapping');
   });
 
