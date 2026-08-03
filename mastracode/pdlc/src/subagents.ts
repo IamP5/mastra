@@ -37,13 +37,13 @@ function stripFrontmatter(markdown: string): string {
   return match ? markdown.slice(match[0].length).trimStart() : markdown;
 }
 
-function readSkillBody(skillId: string): string {
-  const skillPath = join(getHarnessDir(), 'skills', skillId, 'SKILL.md');
+function readSkillBody(skillId: string, harnessDir: string): string {
+  const skillPath = join(harnessDir, 'skills', skillId, 'SKILL.md');
   return stripFrontmatter(readFileSync(skillPath, 'utf8'));
 }
 
-function readProtocol(): string {
-  const protocolPath = join(getHarnessDir(), 'skills', 'shared', 'PROTOCOL.md');
+function readProtocol(harnessDir: string): string {
+  const protocolPath = join(harnessDir, 'skills', 'shared', 'PROTOCOL.md');
   return readFileSync(protocolPath, 'utf8').trim();
 }
 
@@ -86,8 +86,8 @@ End your turn with a concise summary: the deltas or answer, and the repo-relativ
 ---
 `;
 
-function buildInstructions(skillId: 'pm-research' | 'pm-benchmark'): string {
-  return `${PREAMBLE}\n${readSkillBody(skillId)}\n\n---\n\n${readProtocol()}`;
+function buildInstructions(skillId: 'pm-research' | 'pm-benchmark', harnessDir: string): string {
+  return `${PREAMBLE}\n${readSkillBody(skillId, harnessDir)}\n\n---\n\n${readProtocol(harnessDir)}`;
 }
 
 const AFK_ALLOWED_CONTROLLER_TOOLS = ['kb_status', 'kb_commit', 'web_search', 'web_extract'];
@@ -119,15 +119,22 @@ const AFK_ALLOWED_WORKSPACE_TOOLS = [
  * runs chase primary sources and can take many tool calls), no
  * `defaultModelId` so each falls back to whatever model the current mode is
  * already using.
+ *
+ * `harnessDirOverride` optionally overrides the `import.meta.url`-derived
+ * bundled harness directory (same override pattern as
+ * `buildPdlcHarnessConfig`, config.ts) — callers running under a bundler that
+ * rewrites/loses `import.meta.url` semantics (e.g. the web entry under
+ * `mastra build`) must resolve the harness dir themselves and pass it here.
  */
-export function buildPdlcSubagents(): AgentControllerSubagent[] {
+export function buildPdlcSubagents(harnessDirOverride?: string): AgentControllerSubagent[] {
+  const harnessDir = harnessDirOverride ?? getHarnessDir();
   return [
     {
       id: 'pm-research',
       name: 'PM Research',
       description:
         'Investigate a product question against high-trust primary sources and land the findings as an immutable Research doc in the bundle. Fired AFK by pm-discovery for `question_type: research` tickets.',
-      instructions: buildInstructions('pm-research'),
+      instructions: buildInstructions('pm-research', harnessDir),
       allowedControllerTools: AFK_ALLOWED_CONTROLLER_TOOLS,
       allowedWorkspaceTools: AFK_ALLOWED_WORKSPACE_TOOLS,
       maxSteps: 100,
@@ -138,7 +145,7 @@ export function buildPdlcSubagents(): AgentControllerSubagent[] {
       name: 'PM Benchmark',
       description:
         "Run or refresh a competitor benchmark — rewrite the competitor's living doc lens-by-lens so the git diff shows what changed. Fired AFK by pm-discovery for `question_type: benchmark` tickets.",
-      instructions: buildInstructions('pm-benchmark'),
+      instructions: buildInstructions('pm-benchmark', harnessDir),
       allowedControllerTools: AFK_ALLOWED_CONTROLLER_TOOLS,
       allowedWorkspaceTools: AFK_ALLOWED_WORKSPACE_TOOLS,
       maxSteps: 100,

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { buildPdlcCreateOptions } from '../src/create-options.js';
+import { getHarnessDir } from '../src/config.js';
 import { buildPdlcSubagents } from '../src/subagents.js';
 import { buildKbTools } from '../src/tools/kb-tools.js';
 
@@ -90,5 +91,17 @@ describe('buildPdlcCreateOptions wires subagents in', () => {
     const repoRoot = path.resolve('/fixtures/payments');
     const options = buildPdlcCreateOptions({ repoRoot, mount: repoRoot });
     expect(options.subagents).toHaveLength(2);
+  });
+});
+
+describe('buildPdlcSubagents — harnessDir override', () => {
+  it('resolves skill/protocol bodies identically from an explicit override dir as from import.meta.url', () => {
+    const defaultInstructions = buildPdlcSubagents().map(s => s.instructions);
+    const overrideInstructions = buildPdlcSubagents(getHarnessDir()).map(s => s.instructions);
+    expect(overrideInstructions).toEqual(defaultInstructions);
+  });
+
+  it('throws for an override dir that does not exist (fails loud, not silently empty)', () => {
+    expect(() => buildPdlcSubagents('/nonexistent/harness/dir')).toThrow();
   });
 });

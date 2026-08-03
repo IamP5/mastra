@@ -46,6 +46,7 @@ import {
   parseCreatedPullRequest,
   subscribeCurrentSessionToPullRequest,
 } from '../web/github/session-subscriptions.js';
+import { resolvePdlcFold } from '../web/pdlc-fold.js';
 import { createSpaStaticMiddleware, resolveUiDistDir } from '../web/spa-static.js';
 import {
   assembleWebApiRoutes,
@@ -150,6 +151,18 @@ function buildT0MountExtras() {
   };
 }
 
+// pdlc-studio distribution folding: with PDLC_STUDIO truthy, run the web
+// surface as pdlc-studio — `.pdlc` config dir, its harness, kb_status /
+// kb_commit / kb_add_product tools, the dirty-tree reminder, and a
+// distribution-scoped runtime-config block for the SPA (repo root, mounts,
+// active mount, branding). See src/web/pdlc-fold.ts for the whole fold.
+const pdlcFold = await resolvePdlcFold();
+// Both folds mount their own configDir/harness — running both at once would
+// silently merge two distributions into one config dir. Fail fast instead.
+if (t0Enabled && pdlcFold) {
+  throw new Error('T0_CODE and PDLC_STUDIO cannot both be enabled — they mount conflicting config dirs.');
+}
+
 const webAuthEnabled = isWebAuthEnabled();
 
 const redirectUri = process.env.WORKOS_REDIRECT_URI ?? `${publicOrigin}/auth/callback`;
@@ -175,10 +188,12 @@ const prepared = await prepareAgentControllerMount({
     ? { storage: { backend: 'pg', connectionString: process.env.APP_DATABASE_URL } }
     : {}),
   ...buildT0MountExtras(),
-  ...(githubReady || linearReady || t0Enabled
+  ...(pdlcFold?.mountExtras ?? {}),
+  ...(githubReady || linearReady || t0Enabled || pdlcFold
     ? {
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => ({
           ...(t0Enabled ? { [t0WorkflowTool.id]: t0WorkflowTool, [tokenModeTool.id]: tokenModeTool } : {}),
+          ...(pdlcFold ? pdlcFold.kbTools : {}),
           ...(linearReady ? await buildLinearAgentTools({ requestContext }) : {}),
           ...(githubReady ? createGithubSubscriptionTools(requestContext) : {}),
         }),
@@ -228,7 +243,7 @@ const prepared = await prepareAgentControllerMount({
     // serve it at `/` from this server. Mounted last so the auth gate (when
     // enabled) covers it; it always passes `/api`, `/web`, `/auth` through.
     const uiDist = resolveUiDistDir();
-    const spa = uiDist ? [createSpaStaticMiddleware(uiDist)] : [];
+    const spa = uiDist ? [createSpaStaticMiddleware(uiDist, { runtimeConfig: pdlcFold?.runtimeConfig })] : [];
     if (!webAuthEnabled || !authProvider) {
       // Auth disabled: no gate. SPA + CORS only.
       return { ...(spa.length ? { middleware: spa } : {}), ...cors, ...onError };

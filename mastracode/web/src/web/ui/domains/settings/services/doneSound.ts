@@ -8,6 +8,8 @@
  * sidebar is the reliable signal, the sound is a nicety on top.
  */
 
+import { getStorageKey } from '../../../runtime-config';
+
 export type DoneSound = 'none' | 'chime' | 'arcade' | 'fanfare';
 
 export const DONE_SOUND_OPTIONS: { value: DoneSound; label: string }[] = [
@@ -17,12 +19,15 @@ export const DONE_SOUND_OPTIONS: { value: DoneSound; label: string }[] = [
   { value: 'fanfare', label: 'Fanfare' },
 ];
 
-const DONE_SOUND_KEY = 'mastracode.doneSound';
+/** Call-time (not module-scope) so the distribution-scoped prefix applies. */
+function doneSoundKey(): string {
+  return getStorageKey('.doneSound');
+}
 const DEFAULT_DONE_SOUND: DoneSound = 'chime';
 
 export function loadDoneSound(): DoneSound {
   try {
-    const stored = localStorage.getItem(DONE_SOUND_KEY);
+    const stored = localStorage.getItem(doneSoundKey());
     if (DONE_SOUND_OPTIONS.some(option => option.value === stored)) return stored as DoneSound;
   } catch {
     /* localStorage unavailable */
@@ -32,7 +37,7 @@ export function loadDoneSound(): DoneSound {
 
 export function saveDoneSound(sound: DoneSound): void {
   try {
-    localStorage.setItem(DONE_SOUND_KEY, sound);
+    localStorage.setItem(doneSoundKey(), sound);
   } catch {
     /* non-fatal */
   }

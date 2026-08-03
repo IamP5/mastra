@@ -1,0 +1,131 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { scaffoldValueStream } from '../../../pdlc/src/bootstrap/scaffold.js';
+import { resolvePdlcFold } from './pdlc-fold.js';
+
+const fixedOpts = {
+  author: { name: 'PM Test', email: 'pm@example.com' },
+  env: {
+    ...process.env,
+    GIT_AUTHOR_DATE: '2024-01-01T00:00:00Z',
+    GIT_COMMITTER_DATE: '2024-01-01T00:00:00Z',
+  },
+};
+
+let workDir: string;
+let repoRoot: string;
+
+beforeEach(() => {
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-fold-'));
+  const scaffolded = scaffoldValueStream(
+    {
+      streamName: 'Payments',
+      streamDesc: 'One value stream for every payments product.',
+      productName: 'Checkout',
+      productDesc: 'The checkout product.',
+      targetDir: path.join(workDir, 'payments'),
+    },
+    fixedOpts,
+  );
+  repoRoot = scaffolded.repoRoot;
+});
+
+afterEach(() => {
+  fs.rmSync(workDir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+describe('resolvePdlcFold — gate', () => {
+  it('returns undefined when PDLC_STUDIO is unset', async () => {
+    vi.stubEnv('PDLC_STUDIO', '');
+    expect(await resolvePdlcFold()).toBeUndefined();
+  });
+
+  it('returns undefined for falsy PDLC_STUDIO values', async () => {
+    vi.stubEnv('PDLC_STUDIO', '0');
+    expect(await resolvePdlcFold()).toBeUndefined();
+  });
+
+  it.each(['1', 'true', 'yes', 'on', 'TRUE'])('treats %s as truthy', async value => {
+    vi.stubEnv('PDLC_STUDIO', value);
+    vi.stubEnv('PDLC_REPO_ROOT', repoRoot);
+    const fold = await resolvePdlcFold();
+    expect(fold).toBeDefined();
+  });
+
+  it('throws when enabled but no repo root can be found', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-fold-outside-'));
+    try {
+      vi.stubEnv('PDLC_STUDIO', '1');
+      vi.stubEnv('PDLC_REPO_ROOT', '');
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(outside);
+      try {
+        await expect(resolvePdlcFold()).rejects.toThrow(/no value-stream repo/i);
+      } finally {
+        cwdSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolvePdlcFold — fold on', () => {
+  beforeEach(() => {
+    vi.stubEnv('PDLC_STUDIO', '1');
+    vi.stubEnv('PDLC_REPO_ROOT', repoRoot);
+  });
+
+  it('assembles mountExtras mirroring buildPdlcCreateOptions', async () => {
+    const fold = await resolvePdlcFold();
+    expect(fold).toBeDefined();
+    expect(fold!.mountExtras.configDir).toBe('.pdlc');
+    expect(fold!.mountExtras.cwd).toBe(repoRoot);
+    expect(fold!.mountExtras.extraInputProcessors).toHaveLength(1);
+    expect(fold!.mountExtras.extraInputProcessors[0]!.id).toBe('pdlc-dirty-tree');
+    expect(fold!.mountExtras.subagents.length).toBeGreaterThan(0);
+    // Only one product bundle exists ("Checkout") — selectMount's default
+    // precedence auto-selects it from repoRoot cwd, so it's read-only-confined
+    // to the repoRoot (mount !== repoRoot).
+    expect(fold!.mountExtras.initialState.projectPath).not.toBe(repoRoot);
+    expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([repoRoot]);
+  });
+
+  it('exposes kb_status/kb_commit/kb_add_product as kbTools', async () => {
+    const fold = await resolvePdlcFold();
+    expect(Object.keys(fold!.kbTools).sort()).toEqual(['kb_add_product', 'kb_commit', 'kb_status']);
+  });
+
+  it('builds runtimeConfig with repoRoot/mounts/activeMount/appName', async () => {
+    const fold = await resolvePdlcFold();
+    expect(fold!.runtimeConfig.storagePrefix).toBe('pdlc');
+    expect(fold!.runtimeConfig.pdlc.repoRoot).toBe(repoRoot);
+    expect(fold!.runtimeConfig.pdlc.appName).toBe('pdlc-studio');
+    expect(fold!.runtimeConfig.pdlc.mounts.length).toBeGreaterThanOrEqual(2);
+    expect(fold!.runtimeConfig.pdlc.activeMount).toBe(fold!.mountExtras.initialState.projectPath);
+    expect(fold!.runtimeConfig.pdlc.onboarded).toBe(false);
+  });
+
+  it('honors PDLC_ONBOARDED', async () => {
+    vi.stubEnv('PDLC_ONBOARDED', '1');
+    const fold = await resolvePdlcFold();
+    expect(fold!.runtimeConfig.pdlc.onboarded).toBe(true);
+  });
+
+  it('honors PDLC_MOUNT="." to select the repo root explicitly', async () => {
+    vi.stubEnv('PDLC_MOUNT', '.');
+    const fold = await resolvePdlcFold();
+    expect(fold!.mountExtras.initialState.projectPath).toBe(repoRoot);
+    expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([]);
+    expect(fold!.runtimeConfig.pdlc.activeMount).toBe(repoRoot);
+  });
+
+  it('honors PDLC_MOUNT for a product bundle path', async () => {
+    vi.stubEnv('PDLC_MOUNT', 'products/checkout');
+    const fold = await resolvePdlcFold();
+    expect(fold!.mountExtras.initialState.projectPath).toBe(path.join(repoRoot, 'products', 'checkout'));
+  });
+});

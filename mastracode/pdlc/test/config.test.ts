@@ -35,4 +35,20 @@ describe('pdlc-studio harness config', () => {
       expect(entry.trim().length).toBeGreaterThan(0);
     }
   });
+
+  it('resolves the harness from an explicit override dir instead of import.meta.url', () => {
+    const overrideDir = getHarnessDir();
+    const config = buildPdlcHarnessConfig(overrideDir);
+
+    expect(config.extraSkillPaths[0]!.endsWith(`harness${sep}skills`)).toBe(true);
+    expect(config.extraInstructions.length).toBeGreaterThan(0);
+  });
+
+  it('reports empty results for a harness dir override that does not exist', () => {
+    const config = buildPdlcHarnessConfig('/nonexistent/harness/dir');
+
+    expect(config.extraSkillPaths).toEqual([]);
+    expect(config.extraCommandPaths).toEqual([]);
+    expect(config.extraInstructions).toEqual([]);
+  });
 });

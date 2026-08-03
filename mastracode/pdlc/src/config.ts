@@ -34,11 +34,18 @@ export function getHarnessDir(): string {
 /**
  * Assemble the harness portion of the boot config. Missing pieces are skipped
  * (paths must exist before being handed to the SDK's skill/command loaders).
+ *
+ * `harnessDir` optionally overrides the `import.meta.url`-derived bundled
+ * harness directory. Callers that run under a bundler which rewrites/loses
+ * `import.meta.url` semantics (e.g. the web entry under `mastra build`) must
+ * resolve the harness dir themselves (env var + cwd candidates) and pass it
+ * in explicitly rather than relying on this module's own resolution.
  */
-export function buildPdlcHarnessConfig(): PdlcHarnessConfig {
-  const skillsDir = join(harnessDir, 'skills');
-  const commandsDir = join(harnessDir, 'commands');
-  const instructionsFile = join(harnessDir, 'instructions.md');
+export function buildPdlcHarnessConfig(harnessDirOverride?: string): PdlcHarnessConfig {
+  const dir = harnessDirOverride ?? harnessDir;
+  const skillsDir = join(dir, 'skills');
+  const commandsDir = join(dir, 'commands');
+  const instructionsFile = join(dir, 'instructions.md');
 
   const extraInstructions: string[] = [];
   if (existsSync(instructionsFile)) {

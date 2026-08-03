@@ -12,10 +12,22 @@
  * workspace factory reads it to resolve the working directory.
  */
 
+import { getStorageKey } from '../../../runtime-config';
 import type { MaterializeResult } from './github';
 
-const STORAGE_KEY = 'mastracode-projects';
-const ACTIVE_KEY = 'mastracode-active-project';
+/**
+ * Evaluated at call time (not module scope) so the distribution-scoped
+ * prefix from `window.__MASTRACODE_CONFIG__` (see runtime-config.ts) is
+ * always current — a module-scope constant would freeze the stock key in
+ * before the config lands. Stock suffixes ('-projects' / '-active-project')
+ * are byte-identical to the pre-prefix keys.
+ */
+function storageKey(): string {
+  return getStorageKey('-projects');
+}
+function activeKey(): string {
+  return getStorageKey('-active-project');
+}
 
 /**
  * A workspace (git worktree) inside a GitHub project's sandbox. Each worktree
@@ -129,7 +141,7 @@ export async function resolveProjectPath(baseUrl: string, path: string): Promise
 
 export function loadProjects(): Project[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey());
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     // Guard against non-array payloads (a stray object/string would otherwise
@@ -149,7 +161,7 @@ export function loadProjects(): Project[] {
 }
 
 export function saveProjects(projects: Project[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
+  localStorage.setItem(storageKey(), JSON.stringify(projects));
 }
 
 export async function loadProjectsWithResolvedIds(baseUrl: string): Promise<Project[]> {
@@ -362,7 +374,7 @@ export function removeProject(id: string): void {
  */
 export function loadActiveProjectId(): string | null {
   try {
-    return localStorage.getItem(ACTIVE_KEY);
+    return localStorage.getItem(activeKey());
   } catch {
     return null;
   }
@@ -370,8 +382,8 @@ export function loadActiveProjectId(): string | null {
 
 export function saveActiveProjectId(id: string | null): void {
   try {
-    if (id) localStorage.setItem(ACTIVE_KEY, id);
-    else localStorage.removeItem(ACTIVE_KEY);
+    if (id) localStorage.setItem(activeKey(), id);
+    else localStorage.removeItem(activeKey());
   } catch {
     /* ignore */
   }

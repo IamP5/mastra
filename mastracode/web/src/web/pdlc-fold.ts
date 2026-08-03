@@ -1,0 +1,133 @@
+/**
+ * pdlc-studio distribution folding for the web surface (ticket 11, mirrors
+ * the T0_CODE fold in `src/mastra/index.ts`).
+ *
+ * `resolvePdlcFold()` is the single owner of the fold: it decides whether
+ * pdlc-studio is enabled, resolves the repo root + mounts + harness dir, and
+ * assembles both the `createMastraCode`-shaped mount extras (mirroring
+ * `buildPdlcCreateOptions`, mastracode/pdlc/src/create-options.ts) and the
+ * runtime-config payload injected into the served SPA. Used by both the
+ * Mastra entry (prod/dev server) and the Vite dev plugin (dev-only HTML
+ * injection), so dev and prod see identical fold behavior.
+ *
+ * Harness resolution deliberately does NOT use `buildPdlcHarnessConfig()`'s
+ * own `import.meta.url`-derived directory — that resolution breaks once
+ * `mastra build` bundles this entry into a single file elsewhere on disk.
+ * Instead the harness dir is resolved the same way the t0 fold resolves
+ * `t0HarnessDir` (env var override + cwd candidates covering both `mastra
+ * dev`/`vite` cwds) and passed in explicitly.
+ */
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { PdlcDirtyTreeProcessor } from '../../../pdlc/src/processors/dirty-tree.js';
+import { buildPdlcHarnessConfig, PDLC_CONFIG_DIR } from '../../../pdlc/src/config.js';
+import { findRepoRoot, resolveMounts, selectMount } from '../../../pdlc/src/mount.js';
+import type { Mount } from '../../../pdlc/src/mount.js';
+import { buildPdlcSubagents } from '../../../pdlc/src/subagents.js';
+import { buildKbTools } from '../../../pdlc/src/tools/kb-tools.js';
+import { isWebAuthEnabled } from './auth.js';
+
+/** `['1','true','yes','on']` idiom shared with T0_CODE (src/mastra/index.ts). */
+function isTruthyEnv(value: string | undefined): boolean {
+  return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+}
+
+export interface PdlcRuntimeConfig {
+  authEnabled: boolean;
+  storagePrefix: 'pdlc';
+  pdlc: {
+    repoRoot: string;
+    mounts: Mount[];
+    activeMount: string;
+    onboarded: boolean;
+    appName: 'pdlc-studio';
+  };
+}
+
+export interface PdlcFold {
+  /** Spread beside `buildT0MountExtras()` into `prepareAgentControllerMount`. */
+  mountExtras: {
+    configDir: string;
+    cwd: string;
+    extraSkillPaths: string[];
+    extraCommandPaths: string[];
+    extraInstructions: string[];
+    extraInputProcessors: [PdlcDirtyTreeProcessor];
+    subagents: ReturnType<typeof buildPdlcSubagents>;
+    initialState: { projectPath: string; readOnlyPaths: string[] };
+  };
+  /** kb_status / kb_commit / kb_add_product — merged into the entry's single `extraTools` function. */
+  kbTools: ReturnType<typeof buildKbTools>;
+  /** Injected into the served SPA as `window.__MASTRACODE_CONFIG__`. */
+  runtimeConfig: PdlcRuntimeConfig;
+}
+
+/** Candidates cover both cwds the entry runs under (mirrors `t0HarnessDir`). */
+function resolveHarnessDir(): string {
+  return (
+    process.env.PDLC_HARNESS_DIR ??
+    [resolve(process.cwd(), '../pdlc/harness'), resolve(process.cwd(), '../../../pdlc/harness')].find(existsSync) ??
+    resolve(process.cwd(), '../pdlc/harness')
+  );
+}
+
+/**
+ * Resolves the pdlc-studio fold, or `undefined` when `PDLC_STUDIO` is not
+ * truthy. Throws when the fold is enabled but no repo root can be found — a
+ * pdlc server without a repo is meaningless (matches the CLI's `main.ts`
+ * behavior of exiting with a hint to run inside a value-stream repo).
+ */
+export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
+  if (!isTruthyEnv(process.env.PDLC_STUDIO)) return undefined;
+
+  const repoRoot = process.env.PDLC_REPO_ROOT ?? findRepoRoot(process.cwd());
+  if (!repoRoot) {
+    throw new Error(
+      'PDLC_STUDIO is set but no value-stream repo was found — set PDLC_REPO_ROOT, or run the web server from inside a pdlc repo (or a repo scaffolded via `pdlc init`).',
+    );
+  }
+
+  const mounts = await resolveMounts(repoRoot);
+  const activeMount = selectMount({ repoRoot, bundles: mounts, cwd: process.cwd(), mountArg: process.env.PDLC_MOUNT });
+
+  const harnessDir = resolveHarnessDir();
+  if (!existsSync(harnessDir)) {
+    console.warn(`[pdlc-studio] harness dir not found at ${harnessDir} — set PDLC_HARNESS_DIR. Running without harness.`);
+  }
+  const harness = buildPdlcHarnessConfig(harnessDir);
+
+  console.log(
+    `[pdlc-studio] PDLC_STUDIO set — mounting pdlc-studio from ${repoRoot} (mount: ${activeMount === repoRoot ? '.' : activeMount}, config dir ${PDLC_CONFIG_DIR}).`,
+  );
+
+  return {
+    mountExtras: {
+      configDir: PDLC_CONFIG_DIR,
+      cwd: repoRoot,
+      extraSkillPaths: harness.extraSkillPaths,
+      extraCommandPaths: harness.extraCommandPaths,
+      extraInstructions: harness.extraInstructions,
+      extraInputProcessors: [new PdlcDirtyTreeProcessor(repoRoot)],
+      subagents: buildPdlcSubagents(harnessDir),
+      initialState: {
+        projectPath: activeMount,
+        readOnlyPaths: activeMount === repoRoot ? [] : [repoRoot],
+      },
+    },
+    kbTools: buildKbTools({ repoRoot, mount: activeMount }),
+    runtimeConfig: {
+      authEnabled: isWebAuthEnabled(),
+      storagePrefix: 'pdlc',
+      pdlc: {
+        repoRoot,
+        mounts,
+        activeMount,
+        // Semantics (what flips this, first-run flow, etc.) belong to ticket
+        // 18's launcher — this is only the env pass-through seam.
+        onboarded: isTruthyEnv(process.env.PDLC_ONBOARDED),
+        appName: 'pdlc-studio',
+      },
+    },
+  };
+}

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,8 +10,49 @@ import type { Plugin } from 'vite';
 const here = dirname(fileURLToPath(import.meta.url));
 
 /**
+ * Runs `resolvePdlcFold()` in a throwaway `tsx` subprocess and returns its
+ * `runtimeConfig` (or `undefined`).
+ *
+ * This is NOT a plain `import('./pdlc-fold.js')`: pdlc-fold.ts transitively
+ * pulls in the pdlc package's `okf-check.mjs` (a `#!/usr/bin/env node`
+ * script), and Vite's OWN config loader bundles this config module's entire
+ * static (and statically-analyzable dynamic) import graph into one file via
+ * esbuild to eval it — that bundling step chokes on the mid-file shebang
+ * once inlined. Running it out-of-process sidesteps Vite's config bundling
+ * entirely; result is memoized per dev-server run since the fold is fixed
+ * for the process lifetime (repo root, mounts, active mount don't change
+ * without a restart). Any failure degrades to `undefined` — never breaks
+ * `vite dev`.
+ */
+let pdlcRuntimeConfigCache: object | undefined | 'unresolved' = 'unresolved';
+function resolvePdlcRuntimeConfigSync(): object | undefined {
+  if (pdlcRuntimeConfigCache !== 'unresolved') return pdlcRuntimeConfigCache;
+  try {
+    const tsxBin = resolve(here, '../../node_modules/.bin/tsx');
+    const script = resolve(here, 'pdlc-fold-print.ts');
+    const out = execFileSync(tsxBin, [script], {
+      // Matches the cwd `t0HarnessDir`/`resolveHarnessDir` assume in
+      // src/mastra/index.ts / pdlc-fold.ts: the package root (mastracode/web).
+      cwd: resolve(here, '../..'),
+      env: process.env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const parsed: unknown = JSON.parse(out.trim() || 'null');
+    pdlcRuntimeConfigCache = parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    // PDLC_STUDIO unset, tsx missing, or the fold threw (no repo found, etc.)
+    // — dev parity is best-effort; never blocks `vite dev` startup.
+    pdlcRuntimeConfigCache = undefined;
+  }
+  return pdlcRuntimeConfigCache;
+}
+
+/**
  * Dev-only injection of `window.__MASTRACODE_CONFIG__` into index.html, from
- * the same WORKOS env vars the server reads (`isWebAuthEnabled()` in auth.ts).
+ * the same WORKOS env vars the server reads (`isWebAuthEnabled()` in auth.ts),
+ * merged with the pdlc-studio fold's runtime config (see pdlc-fold.ts) when
+ * `PDLC_STUDIO` is set — dev parity with the prod SPA static middleware.
  * `web:dev` only passes the package-root `.env` to the API server, so the
  * plugin loads that file itself via `loadEnv`. Production builds are untouched
  * (`apply: 'serve'`) — the statically hosted SPA has no flag and falls back to
@@ -23,10 +65,11 @@ function runtimeConfigPlugin(mode: string): Plugin {
     transformIndexHtml() {
       const env = { ...loadEnv(mode, resolve(here, '../..'), ''), ...process.env };
       const authEnabled = Boolean(env.WORKOS_API_KEY && env.WORKOS_CLIENT_ID);
+      const pdlcRuntimeConfig = resolvePdlcRuntimeConfigSync();
       return [
         {
           tag: 'script',
-          children: `window.__MASTRACODE_CONFIG__ = ${JSON.stringify({ authEnabled })};`,
+          children: `window.__MASTRACODE_CONFIG__ = ${JSON.stringify({ authEnabled, ...pdlcRuntimeConfig })};`,
           injectTo: 'head-prepend',
         },
       ];

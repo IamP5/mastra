@@ -73,13 +73,58 @@ async function isFile(path: string): Promise<boolean> {
   }
 }
 
-async function serveFile(c: Context, filePath: string, immutable: boolean): Promise<Response> {
+/**
+ * Escapes `<` as its unicode escape so a value embedded inside a `<script>`
+ * block can never break out into a sibling `</script><script>...` tag —
+ * standard defense for JSON-in-HTML injection.
+ */
+function escapeForInlineScript(json: string): string {
+  return json.replace(/</g, '\\u003c');
+}
+
+/**
+ * Serializes `runtimeConfig` once and returns the `<script>` tag to inject.
+ * Injected immediately after `<head>` — BEFORE the inline theme script — so
+ * the pre-paint theme read (and any other early consumer) always sees the
+ * distribution-scoped config already on `window`.
+ */
+function buildRuntimeConfigScript(runtimeConfig: object): string {
+  return `<script>window.__MASTRACODE_CONFIG__ = ${escapeForInlineScript(JSON.stringify(runtimeConfig))};</script>`;
+}
+
+/** Injects the runtime-config script right after the opening `<head>` tag. */
+function injectRuntimeConfig(html: string, script: string): string {
+  return html.replace(/<head(\s[^>]*)?>/i, match => `${match}${script}`);
+}
+
+async function serveFile(
+  c: Context,
+  filePath: string,
+  immutable: boolean,
+  runtimeConfigScript: string | undefined,
+): Promise<Response> {
   const data = await readFile(filePath);
+  const isHtml = extname(filePath).toLowerCase() === '.html';
   c.header('Content-Type', MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream');
   // Vite emits content-hashed filenames under assets/ — cache those forever;
   // index.html (and anything unhashed) must revalidate so deploys roll out.
   c.header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'no-cache');
+  if (isHtml && runtimeConfigScript) {
+    const html = injectRuntimeConfig(data.toString('utf8'), runtimeConfigScript);
+    return c.body(new TextEncoder().encode(html));
+  }
   return c.body(new Uint8Array(data));
+}
+
+export interface SpaStaticOptions {
+  /**
+   * When set, injected into the served index.html as
+   * `window.__MASTRACODE_CONFIG__` — same shape as the dev Vite plugin's
+   * injection, so prod serving and dev parity carry the same config (e.g.
+   * the pdlc fold's repo root / mounts / branding). Absent by default: output
+   * stays byte-identical to stock serving.
+   */
+  runtimeConfig?: object;
 }
 
 /**
@@ -89,7 +134,10 @@ async function serveFile(c: Context, filePath: string, immutable: boolean): Prom
  *     client-side routing),
  *   - `/api`, `/web`, `/auth` and non-GET requests always pass through.
  */
-export function createSpaStaticMiddleware(uiDist: string) {
+export function createSpaStaticMiddleware(uiDist: string, opts?: SpaStaticOptions) {
+  // Serialize once per middleware instance, not per request.
+  const runtimeConfigScript = opts?.runtimeConfig ? buildRuntimeConfigScript(opts.runtimeConfig) : undefined;
+
   return async (c: Context, next: () => Promise<void>): Promise<Response | void> => {
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return next();
     const path = c.req.path;
@@ -102,13 +150,13 @@ export function createSpaStaticMiddleware(uiDist: string) {
     // prefix check (same pattern as fs-routes.ts isWithinRoot).
     const uiDistPrefix = uiDist.endsWith(sep) ? uiDist : uiDist + sep;
     if (filePath.startsWith(uiDistPrefix) && relative !== '' && (await isFile(filePath))) {
-      return serveFile(c, filePath, relative.startsWith('assets/'));
+      return serveFile(c, filePath, relative.startsWith('assets/'), runtimeConfigScript);
     }
 
     // SPA fallback: serve index.html for root and html navigations.
     const accept = c.req.header('Accept') ?? '';
     if (path === '/' || accept.includes('text/html')) {
-      return serveFile(c, join(uiDist, 'index.html'), false);
+      return serveFile(c, join(uiDist, 'index.html'), false, runtimeConfigScript);
     }
 
     return next();

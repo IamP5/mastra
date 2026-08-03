@@ -15,6 +15,7 @@ import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent } from 'reac
 import { useLocation, useNavigate } from 'react-router';
 
 import { queryKeys } from '../../../../../shared/api/keys';
+import { getAppName } from '../../../runtime-config';
 import { useChatCommands } from '../context/ChatCommandsProvider';
 import { useChatConnection } from '../context/useChatConnection';
 import { useChatModes } from '../context/useChatModes';
@@ -316,7 +317,7 @@ export function Composer({ variant = 'inline' }: ComposerProps) {
           onChange={e => updateDraft(e.target.value)}
           onKeyDown={onComposerKeyDown}
           onPaste={onPaste}
-          placeholder={busy ? 'Steer the agent…' : 'Ask Mastra Code…'}
+          placeholder={busy ? 'Steer the agent…' : `Ask ${getAppName()}…`}
           disabled={disabled}
           className={composerVariantClass[variant]}
           aria-label="Message"

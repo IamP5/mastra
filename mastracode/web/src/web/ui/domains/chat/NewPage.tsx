@@ -3,6 +3,7 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { useLocation } from 'react-router';
 
 import { useOverlays } from '../../lib/overlays';
+import { getAppName } from '../../runtime-config';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout, FolderIcon } from '../../ui';
 import type { Project } from '../workspaces';
@@ -80,7 +81,7 @@ function BrandLockup() {
   return (
     <div className="inline-flex items-center gap-2 text-icon3">
       <LogoWithoutText aria-hidden className="h-4 w-auto" />
-      <span className="text-ui-sm font-medium uppercase tracking-widest">Mastra Code</span>
+      <span className="text-ui-sm font-medium uppercase tracking-widest">{getAppName()}</span>
     </div>
   );
 }

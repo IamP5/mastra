@@ -65,4 +65,4 @@ Configure the GitHub App webhook URL as `https://your-host/web/github/webhook`, 
 
 ## Environment
 
-See `.env.schema` (package root; varlock validates `.env` against it). Minimum: none (runs auth-less, local-only). Auth needs `WORKOS_*`; GitHub needs `GITHUB_APP_*` + auth + `APP_DATABASE_URL`; Railway sandboxes need `RAILWAY_API_TOKEN`. `MASTRACODE_PUBLIC_URL` controls both the WorkOS (`/auth/callback`) and GitHub App (`/auth/github/callback`) redirect URLs.
+See `.env.schema` (package root; varlock validates `.env` against it). Minimum: none (runs auth-less, local-only). Auth needs `WORKOS_*`; GitHub needs `GITHUB_APP_*` + auth + `APP_DATABASE_URL`; Railway sandboxes need `RAILWAY_API_TOKEN`. `MASTRACODE_PUBLIC_URL` controls both the WorkOS (`/auth/callback`) and GitHub App (`/auth/github/callback`) redirect URLs. `PDLC_STUDIO` folds the web surface into the pdlc-studio distribution (`PDLC_REPO_ROOT`, `PDLC_MOUNT`, `PDLC_HARNESS_DIR`, `PDLC_ONBOARDED`) — see `src/web/pdlc-fold.ts`.

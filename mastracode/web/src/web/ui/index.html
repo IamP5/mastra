@@ -8,10 +8,14 @@
       // Apply the persisted/system theme class before paint to avoid a flash.
       // Mirrors @mastra/playground-ui's ThemeProvider, which keys off the
       // `.dark`/`.light` class on <html> and stores the raw theme string
-      // ('dark' | 'light' | 'system') under `mastracode.theme`.
+      // ('dark' | 'light' | 'system') under `<storagePrefix>.theme` — the
+      // prefix comes from `window.__MASTRACODE_CONFIG__.storagePrefix`
+      // (injected before this script runs; see src/web/spa-static.ts),
+      // falling back to the stock 'mastracode' prefix when absent.
       (function () {
         try {
-          var stored = localStorage.getItem('mastracode.theme');
+          var storageKey = (window.__MASTRACODE_CONFIG__ && window.__MASTRACODE_CONFIG__.storagePrefix || 'mastracode') + '.theme';
+          var stored = localStorage.getItem(storageKey);
           var resolved;
           if (stored === 'dark' || stored === 'light') {
             resolved = stored;

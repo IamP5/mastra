@@ -8,6 +8,7 @@ import { RouterProvider } from 'react-router/dom';
 import { ApiConfigProvider } from '../../shared/api/config';
 import { createQueryClient } from '../../shared/query-client';
 import { createAppRouter } from './router';
+import { getAppName, getStorageKey } from './runtime-config';
 import '@mastra/playground-ui/style.css';
 import './tailwind.css';
 import { ToastProvider } from './ui';
@@ -16,15 +17,19 @@ import { ToastProvider } from './ui';
 // the server serves this build itself, and in dev Vite proxies `/api` + `/auth`
 // to :4111. The served index.html also carries `window.__MASTRACODE_CONFIG__`
 // (injected by the server in prod, by the Vite plugin in dev) so the UI knows
-// whether auth is enabled without probing `/auth/me`. A future React Native
-// entry mounts the same providers with its own absolute base URL and fetch
-// implementation.
+// whether auth is enabled without probing `/auth/me`, and — when the
+// pdlc-studio fold is on — carries the distribution's branding + a
+// localStorage prefix so pdlc and stock mastracode never share client state
+// (see runtime-config.ts). A future React Native entry mounts the same
+// providers with its own absolute base URL and fetch implementation.
+document.title = getAppName();
+
 const queryClient = createQueryClient();
 const router = createAppRouter();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ThemeProvider defaultTheme="dark" storageKey="mastracode.theme">
+    <ThemeProvider defaultTheme="dark" storageKey={getStorageKey('.theme')}>
       <TooltipProvider delayDuration={0}>
         <QueryClientProvider client={queryClient}>
           <ApiConfigProvider baseUrl="">
