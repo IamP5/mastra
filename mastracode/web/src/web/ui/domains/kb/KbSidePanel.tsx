@@ -12,7 +12,7 @@ import { useKbPanel } from './kb-panel-context';
  * stays inside the panel, the chat route never changes.
  */
 export function KbSidePanel() {
-  const { docPath, openDoc, close } = useKbPanel();
+  const { docPath, mount, openDoc, close } = useKbPanel();
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -25,7 +25,7 @@ export function KbSidePanel() {
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <KbDocView docPath={docPath ?? undefined} onNavigate={openDoc} />
+        <KbDocView docPath={docPath ?? undefined} mount={mount} onNavigate={openDoc} />
       </div>
     </div>
   );

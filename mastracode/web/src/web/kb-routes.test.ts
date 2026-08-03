@@ -10,10 +10,14 @@ import { mountApiRoutes } from './test-utils';
 
 let root: string;
 let outsideDir: string;
+let productMount: string;
 
-function buildApp(kbRoot: string) {
+function buildApp(kbRoot: string, extra?: { mounts?: { path: string; kind: 'stream' | 'product' }[] }) {
   const app = new Hono();
-  mountApiRoutes(app as any, buildKbRoutes({ root: kbRoot }));
+  mountApiRoutes(
+    app as any,
+    buildKbRoutes({ repoRoot: kbRoot, mounts: extra?.mounts ?? [], defaultMount: kbRoot }),
+  );
   return app;
 }
 
@@ -48,11 +52,17 @@ beforeEach(async () => {
   await mkdir(join(root, 'empty-dir'));
   await writeFile(join(outsideDir, 'secret.md'), '# Secret');
   await symlink(outsideDir, join(root, 'escape'));
+
+  // A second mount (e.g. a product bundle) with its own, distinct doc tree —
+  // exercises `mount` query-param scoping without reusing `root`'s fixtures.
+  productMount = await mkdtemp(join(tmpdir(), 'kb-routes-product-'));
+  await writeFile(join(productMount, 'product.md'), '# Product');
 });
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   await rm(outsideDir, { recursive: true, force: true });
+  await rm(productMount, { recursive: true, force: true });
 });
 
 describe('GET /web/kb/tree', () => {
@@ -156,6 +166,60 @@ describe('GET /web/kb/file', () => {
       const res = await app.request('/web/kb/file?path=discovery/a.md');
       expect(res.status).toBe(200);
     });
+  });
+});
+
+// Ticket 15 (product switcher): `mount` scopes tree/file to whichever mount
+// the client is currently viewing, validated strictly against the allowlist
+// (`repoRoot` + `mounts[].path`) before the filesystem is touched.
+describe('mount selection', () => {
+  it('scopes /web/kb/tree to a valid `mount` param', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request(`/web/kb/tree?mount=${encodeURIComponent(productMount)}`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.root).toBe(await realpath(productMount));
+    expect(body.entries.map((e: any) => e.name)).toEqual(['product.md']);
+  });
+
+  it('scopes /web/kb/file to a valid `mount` param', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request(
+      `/web/kb/file?mount=${encodeURIComponent(productMount)}&path=${encodeURIComponent('product.md')}`,
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.content).toBe('# Product');
+  });
+
+  it('403s /web/kb/tree on a `mount` not in the allowlist', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request(`/web/kb/tree?mount=${encodeURIComponent(outsideDir)}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('403s /web/kb/file on a `mount` not in the allowlist', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request(
+      `/web/kb/file?mount=${encodeURIComponent(outsideDir)}&path=${encodeURIComponent('secret.md')}`,
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('falls back to the boot default when `mount` is absent', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request('/web/kb/tree');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.root).toBe(await realpath(root));
+  });
+
+  it('accepts `repoRoot` itself as an explicit `mount` value', async () => {
+    const app = buildApp(root, { mounts: [{ path: productMount, kind: 'product' }] });
+    const res = await app.request(`/web/kb/tree?mount=${encodeURIComponent(root)}`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.root).toBe(await realpath(root));
   });
 });
 

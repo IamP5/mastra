@@ -32,8 +32,11 @@ export const queryKeys = {
   modelPacksAll: () => ['model-packs'] as const,
   om: (resourceId: string | undefined) => ['om', resourceId ?? null] as const,
   fsList: (path: string | undefined) => ['fs-list', path ?? null] as const,
-  kbTree: () => ['kb-tree'] as const,
-  kbFile: (path: string | undefined) => ['kb-file', path ?? null] as const,
+  // Mount-scoped (ticket 15, product switcher): including the mount in the
+  // key means switching the selected product yields a distinct cache entry
+  // and refetches automatically — no manual invalidation needed by callers.
+  kbTree: (mount: string | undefined) => ['kb-tree', mount ?? null] as const,
+  kbFile: (mount: string | undefined, path: string | undefined) => ['kb-file', mount ?? null, path ?? null] as const,
   agentControllerModels: (agentControllerId: string | undefined) =>
     ['agent-controller', agentControllerId ?? null, 'models'] as const,
   agentControllerModes: (agentControllerId: string | undefined) =>

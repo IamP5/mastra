@@ -19,14 +19,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../../../../../e2e/web-ui/msw-server';
 import { TEST_BASE_URL } from '../../../../../../e2e/web-ui/render';
 import { ApiConfigProvider } from '../../../../../shared/api/config';
+import { ActiveProjectProvider } from '../../workspaces/context/ActiveProjectProvider';
 import { KbSidePanel } from '../KbSidePanel';
 import { KbPanelProvider, useKbPanel } from '../kb-panel-context';
 
+// `KbPanelProvider` derives the active mount (ticket 15, G11) via
+// `useActiveProjectContext()`, so — like production (`Chat.tsx` nests it
+// inside `ActiveProjectProvider`) — this suite's wrapper must too. Still a
+// BARE `QueryClientProvider` + `ApiConfigProvider` rather than
+// `renderWithProviders` / playground-ui's `TooltipProvider`: the sandbox has
+// a documented dual-React-copies crash through that provider (ticket 12's
+// commit 0f9276496a), and neither `ActiveProjectProvider` nor
+// `KbSidePanel`'s `Button`/`Txt`/`KbDocView` need Tooltip context.
 function Wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return (
     <QueryClientProvider client={client}>
-      <ApiConfigProvider baseUrl={TEST_BASE_URL}>{children}</ApiConfigProvider>
+      <ApiConfigProvider baseUrl={TEST_BASE_URL}>
+        <ActiveProjectProvider>{children}</ActiveProjectProvider>
+      </ApiConfigProvider>
     </QueryClientProvider>
   );
 }

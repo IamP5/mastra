@@ -8,8 +8,9 @@ import { isWithinRoot, realPathWithinRoot } from './fs-routes.js';
 
 /**
  * Server-side knowledge-base browser: serves the markdown tree and file
- * contents of the active session's mount so the web `/kb` route can render
- * them (ticket 12, G1/G2).
+ * contents of a pdlc-studio mount (repo root or a product) so the web `/kb`
+ * route — and the product switcher (ticket 15, G11) — can render whichever
+ * mount is currently selected, not only the boot-time active mount.
  *
  * Unlike `fs-routes.ts` (absolute paths, clamped to root), the KB API speaks
  * mount-relative POSIX paths exclusively — both in tree entries and the
@@ -23,6 +24,12 @@ import { isWithinRoot, realPathWithinRoot } from './fs-routes.js';
  * nonexistent path and a symlink escape, so distinguishing 404 from 403
  * requires a lexical `lstat` (does *something* exist at this path, ignoring
  * where a symlink component might lead) alongside it.
+ *
+ * The `mount` query param selects which mount to serve: it must be either
+ * `repoRoot` or the `path` of one of `mounts` (the same allowlist the client
+ * renders in `ProductSwitcher`) — any other value 403s before touching the
+ * filesystem. Absent, it falls back to `defaultMount` (the boot-time active
+ * mount), preserving old-client behavior.
  */
 
 export interface KbTreeEntry {
@@ -46,6 +53,20 @@ export interface KbFile {
   content: string;
   /** ISO 8601 last-modified timestamp. */
   mtime: string;
+}
+
+/**
+ * Structural subset of `pdlc/src/mount.ts`'s `Mount` (just the `path` this
+ * module needs). Declared locally rather than imported: this file's types
+ * are reachable from `src/web/ui`'s tsconfig (via `shared/api/types.ts`
+ * re-exporting `KbTree`/`KbFile`), and `pdlc/src/mount.ts` itself imports an
+ * untyped `.mjs` helper that errors under that stricter program — pulling it
+ * in here would break `src/web/ui` type-checking for an edge this file
+ * doesn't actually need (`kind`). `Mount[]` values (e.g.
+ * `runtimeConfig.pdlc.mounts`) are still assignable here structurally.
+ */
+export interface KbMount {
+  path: string;
 }
 
 /** Join path segments with POSIX `/`, regardless of the host platform's separator. */
@@ -129,22 +150,44 @@ async function resolveKbPath(
 }
 
 /**
- * Build the web KB routes as Mastra `apiRoutes`:
- *   - `GET /web/kb/tree`        — the markdown-filtered tree, confined to `root`
- *   - `GET /web/kb/file?path=...` — a single doc's content + mtime
- *
- * `root` is the active session's mount (never the home directory / a default
- * fs-browse root) — callers resolve it from `resolvePdlcFold()`.
+ * Validate the `mount` query param against the mount allowlist (`repoRoot`
+ * plus every `mounts[].path` — the same universe `ProductSwitcher` renders)
+ * and fall back to `defaultMount` when absent. Returns `undefined` for any
+ * value not in the allowlist so the caller can 403 before touching the
+ * filesystem — this must run before the (memoized) realpath resolution, not
+ * after, or an attacker-supplied mount could get realpath'd regardless of
+ * whether it's ever allowed to be served.
  */
-export function buildKbRoutes(options: { root: string }): ApiRoute[] {
-  const configuredRoot = resolve(options.root);
-  // Resolve the root through symlinks once (memoized) so every confinement
-  // check downstream compares real paths — same intent as `listDirectory`'s
-  // `resolvedRoot` in fs-routes.ts. Without this, a root that is itself
-  // reached through a symlink (e.g. macOS's `/var` -> `/private/var`) makes
-  // every later `isWithinRoot`/`realPathWithinRoot` comparison against a
-  // realpath'd candidate fail spuriously, since the candidate's real path
-  // and the unresolved root no longer share a prefix.
+function resolveMountParam(
+  mountParam: string | undefined,
+  { repoRoot, mounts, defaultMount }: { repoRoot: string; mounts: KbMount[]; defaultMount: string },
+): string | undefined {
+  if (mountParam === undefined) return defaultMount;
+  return mountParam === repoRoot || mounts.some(mount => mount.path === mountParam) ? mountParam : undefined;
+}
+
+/**
+ * Build the web KB routes as Mastra `apiRoutes`:
+ *   - `GET /web/kb/tree?mount=...`        — the markdown-filtered tree, confined to `mount`
+ *   - `GET /web/kb/file?mount=...&path=...` — a single doc's content + mtime
+ *
+ * `mount` is optional and must be one of `repoRoot`/`mounts[].path` (the pdlc
+ * mount universe — `runtimeConfig.pdlc`); an unrecognized value 403s, and an
+ * absent one falls back to `defaultMount` (the boot-time active mount),
+ * preserving old-client behavior. This lets the product switcher (ticket 15)
+ * scope the KB browser to whichever product is currently selected instead of
+ * being pinned to the mount the server booted with.
+ */
+export function buildKbRoutes(options: { repoRoot: string; mounts: KbMount[]; defaultMount: string }): ApiRoute[] {
+  const { repoRoot, mounts, defaultMount } = options;
+
+  // Resolve each mount through symlinks once (memoized per mount) so every
+  // confinement check downstream compares real paths — same intent as
+  // `listDirectory`'s `resolvedRoot` in fs-routes.ts. Without this, a root
+  // that is itself reached through a symlink (e.g. macOS's `/var` ->
+  // `/private/var`) makes every later `isWithinRoot`/`realPathWithinRoot`
+  // comparison against a realpath'd candidate fail spuriously, since the
+  // candidate's real path and the unresolved root no longer share a prefix.
   //
   // This uses `realpath` directly rather than `realPathWithinRoot(root, root)`:
   // the latter's containment check compares the *resolved* candidate against
@@ -153,14 +196,30 @@ export function buildKbRoutes(options: { root: string }): ApiRoute[] {
   // regardless of symlinks), so it would always fall through to the
   // unresolved fallback and silently reproduce the bug this fix exists to
   // close.
-  const rootPromise: Promise<string> = realpath(configuredRoot).catch(() => configuredRoot);
+  const realRootByMount = new Map<string, Promise<string>>();
+  function resolveRealRoot(configuredMount: string): Promise<string> {
+    const cached = realRootByMount.get(configuredMount);
+    if (cached) return cached;
+    const configuredRoot = resolve(configuredMount);
+    const resolved = realpath(configuredRoot).catch(() => configuredRoot);
+    realRootByMount.set(configuredMount, resolved);
+    return resolved;
+  }
+
+  function resolveRoot(mountParam: string | undefined): { ok: true; root: Promise<string> } | { ok: false } {
+    const mount = resolveMountParam(mountParam, { repoRoot, mounts, defaultMount });
+    if (mount === undefined) return { ok: false };
+    return { ok: true, root: resolveRealRoot(mount) };
+  }
 
   return [
     registerApiRoute('/web/kb/tree', {
       method: 'GET',
       requiresAuth: false,
       handler: async c => {
-        const root = await rootPromise;
+        const resolvedMount = resolveRoot(c.req.query('mount'));
+        if (!resolvedMount.ok) return c.json({ error: 'Unknown mount' }, 403);
+        const root = await resolvedMount.root;
         try {
           const entries = await buildKbTreeEntries(root, root);
           const tree: KbTree = { root, entries };
@@ -175,7 +234,9 @@ export function buildKbRoutes(options: { root: string }): ApiRoute[] {
       method: 'GET',
       requiresAuth: false,
       handler: async c => {
-        const root = await rootPromise;
+        const resolvedMount = resolveRoot(c.req.query('mount'));
+        if (!resolvedMount.ok) return c.json({ error: 'Unknown mount' }, 403);
+        const root = await resolvedMount.root;
         const relPath = c.req.query('path');
         if (!relPath) return c.json({ error: 'Missing required query param: path' }, 400);
 

@@ -1,7 +1,9 @@
 import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { isPdlcEnabled } from '../../runtime-config';
+import { getRuntimeConfig, isPdlcEnabled } from '../../runtime-config';
+import { useActiveProjectContext } from '../workspaces/context/ActiveProjectProvider';
+import { selectedProductMount } from '../workspaces/services/projects';
 import { resolveInternalKbLink } from './kb-links';
 
 /**
@@ -25,6 +27,13 @@ export interface KbPanelApi {
    * normal anchor behavior in stock chat (see `Markdown.tsx`'s `onClick`).
    */
   onCite: ((href: string) => void) | undefined;
+  /**
+   * The currently-selected product's absolute mount path (ticket 15, G11) —
+   * derived the same way `ProductSwitcher` does, so cite-to-open resolves
+   * against whichever product is active, not always the boot-time default.
+   * `undefined` when the pdlc-studio fold is off.
+   */
+  mount: string | undefined;
 }
 
 /**
@@ -38,12 +47,14 @@ const defaultApi: KbPanelApi = {
   openDoc: () => undefined,
   close: () => undefined,
   onCite: undefined,
+  mount: undefined,
 };
 
 const KbPanelContext = createContext<KbPanelApi>(defaultApi);
 
 export function KbPanelProvider({ children }: { children: ReactNode }) {
   const [docPath, setDocPath] = useState<string | null>(null);
+  const { activeProject } = useActiveProjectContext();
 
   const openDoc = (path: string) => setDocPath(path);
   const close = () => setDocPath(null);
@@ -56,8 +67,14 @@ export function KbPanelProvider({ children }: { children: ReactNode }) {
         if (resolved) openDoc(resolved);
       }
     : undefined;
+  // Mirrors ProductSwitcher.tsx:40 — the selected product's mount, falling
+  // back to the boot-time default; `undefined` when pdlc is off.
+  const pdlc = getRuntimeConfig().pdlc;
+  const mount = isPdlcEnabled()
+    ? ((activeProject ? selectedProductMount(activeProject) : undefined) ?? pdlc?.activeMount)
+    : undefined;
 
-  const value: KbPanelApi = { docPath, openDoc, close, onCite };
+  const value: KbPanelApi = { docPath, openDoc, close, onCite, mount };
 
   return <KbPanelContext.Provider value={value}>{children}</KbPanelContext.Provider>;
 }

@@ -11,9 +11,22 @@ import { resolveInternalKbLink } from './kb-links';
  * `onNavigate` receives the resolved mount-relative path of a clicked
  * internal `.md` link; callers decide what "navigate" means (route push in
  * `KbPage`, panel state update in `KbSidePanel`).
+ *
+ * `mount` (ticket 15, G11) is the currently-selected product's absolute
+ * mount path — callers derive it the same way `ProductSwitcher` does and
+ * pass it straight through so cite-to-open resolves against the active
+ * product, not always the boot-time default.
  */
-export function KbDocView({ docPath, onNavigate }: { docPath: string | undefined; onNavigate: (path: string) => void }) {
-  const file = useKbFile(docPath);
+export function KbDocView({
+  docPath,
+  mount,
+  onNavigate,
+}: {
+  docPath: string | undefined;
+  mount?: string;
+  onNavigate: (path: string) => void;
+}) {
+  const file = useKbFile(mount, docPath);
 
   const handleInternalLink = (href: string) => {
     if (!docPath) return;

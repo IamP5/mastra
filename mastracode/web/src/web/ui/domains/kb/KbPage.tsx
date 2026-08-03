@@ -4,9 +4,12 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { useKbTree } from '../../../../shared/hooks/use-kb';
 import type { KbTreeEntry } from '../../../../shared/api/types';
 import { useOverlays } from '../../lib/overlays';
+import { getRuntimeConfig } from '../../runtime-config';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout } from '../../ui';
 import { ChatHeader } from '../chat/components/ChatHeader';
+import { useActiveProjectContext } from '../workspaces/context/ActiveProjectProvider';
+import { selectedProductMount } from '../workspaces/services/projects';
 import { KbDocView } from './KbDocView';
 
 /**
@@ -17,14 +20,22 @@ import { KbDocView } from './KbDocView';
  * pdlc-studio fold, so this page assumes they're present. The doc pane itself
  * is `KbDocView` (extracted in ticket 13 so the split-workbench panel can
  * reuse it); this page navigates by pushing a new `/kb/*` route.
+ *
+ * The active mount (ticket 15, G11) mirrors `ProductSwitcher.tsx`'s own
+ * derivation — `selectedProductMount(activeProject) ?? pdlc.activeMount` —
+ * so the browser follows whichever product is currently selected instead of
+ * always showing the boot-time default mount.
  */
 export function KbPage() {
   const overlays = useOverlays();
   const navigate = useNavigate();
   const params = useParams();
   const docPath = params['*'] || undefined;
+  const { activeProject } = useActiveProjectContext();
+  const pdlc = getRuntimeConfig().pdlc;
+  const mount = (activeProject ? selectedProductMount(activeProject) : undefined) ?? pdlc?.activeMount;
 
-  const tree = useKbTree();
+  const tree = useKbTree(mount);
 
   return (
     <ChatLayout
@@ -51,7 +62,7 @@ export function KbPage() {
             )}
           </nav>
           <div className="min-w-0 flex-1 overflow-y-auto px-6 py-6">
-            <KbDocView docPath={docPath} onNavigate={resolved => navigate(`/kb/${resolved}`)} />
+            <KbDocView docPath={docPath} mount={mount} onNavigate={resolved => navigate(`/kb/${resolved}`)} />
           </div>
         </div>
       }

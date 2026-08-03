@@ -103,14 +103,16 @@ describe('assembleWebApiRoutes kb routes (fail-soft)', () => {
     };
   }
 
-  it('omits the kb routes when kbRoot is absent (stock surface unaffected)', () => {
+  it('omits the kb routes when kbMounts is absent (stock surface unaffected)', () => {
     const routes = assembleWebApiRoutes(baseDeps());
     expect(routes.some(r => r.path === '/web/kb/tree')).toBe(false);
     expect(routes.some(r => r.path === '/web/kb/file')).toBe(false);
   });
 
-  it('includes the kb routes when kbRoot is set', () => {
-    const routes = assembleWebApiRoutes(baseDeps({ kbRoot: '/tmp/kb-root' }));
+  it('includes the kb routes when kbMounts is set', () => {
+    const routes = assembleWebApiRoutes(
+      baseDeps({ kbMounts: { repoRoot: '/tmp/kb-root', mounts: [], defaultMount: '/tmp/kb-root' } }),
+    );
     expect(routes.some(r => r.path === '/web/kb/tree')).toBe(true);
     expect(routes.some(r => r.path === '/web/kb/file')).toBe(true);
   });

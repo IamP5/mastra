@@ -47,7 +47,7 @@ describe('useKbTree', () => {
 
 describe('useKbFile', () => {
   it('stays idle without a path', async () => {
-    const { result } = renderHookWithProviders(() => useKbFile(undefined));
+    const { result } = renderHookWithProviders(() => useKbFile(undefined, undefined));
 
     // No handler registered: any fetch would trip MSW's onUnhandledRequest: 'error'.
     expect(result.current.isPending).toBe(true);
@@ -65,7 +65,7 @@ describe('useKbFile', () => {
       }),
     );
 
-    const { result, rerender } = renderHookWithProviders(({ path }: { path?: string }) => useKbFile(path), {
+    const { result, rerender } = renderHookWithProviders(({ path }: { path?: string }) => useKbFile(undefined, path), {
       initialProps: { path: 'index.md' as string | undefined },
     });
 
@@ -79,7 +79,7 @@ describe('useKbFile', () => {
   it('surfaces a 403 confinement refusal as isError', async () => {
     server.use(http.get(FILE_URL, () => HttpResponse.json({ error: 'Path is outside the KB root' }, { status: 403 })));
 
-    const { result } = renderHookWithProviders(() => useKbFile('../outside.md'));
+    const { result } = renderHookWithProviders(() => useKbFile(undefined, '../outside.md'));
 
     await waitFor(() => expect(result.current.isError).toBe(true));
   });

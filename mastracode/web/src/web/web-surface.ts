@@ -16,6 +16,7 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import { buildConfigRoutes } from './config-routes.js';
 import { buildFsRoutes } from './fs-routes.js';
 import { buildKbRoutes } from './kb-routes.js';
+import type { KbMount } from './kb-routes.js';
 import {
   assertReplicaStableStateSecret,
   getGithubFeatureDiagnostics,
@@ -67,12 +68,15 @@ export interface WebApiRoutesDeps {
    */
   factoryReady: boolean;
   /**
-   * Root directory the KB tree/file routes may browse (the active session's
-   * mount). Fail-soft: when absent the KB routes are omitted entirely and the
-   * stock surface is byte-identical. Resolved via `resolvePdlcFold()`
-   * (`src/web/pdlc-fold.ts`) — never the fs-browse root or the home directory.
+   * pdlc mount universe the KB tree/file routes may browse — the repo root,
+   * every discovered product mount (`ProductSwitcher`'s allowlist), and the
+   * boot-time default (used when a request omits `mount`, e.g. an old
+   * client). Fail-soft: when absent the KB routes are omitted entirely and
+   * the stock surface is byte-identical. Resolved via `resolvePdlcFold()`
+   * (`src/web/pdlc-fold.ts`) — never the fs-browse root or the home
+   * directory.
    */
-  kbRoot?: string;
+  kbMounts?: { repoRoot: string; mounts: KbMount[]; defaultMount: string };
 }
 
 /**
@@ -327,7 +331,7 @@ async function runIssueTriage(
  *   - config routes (provider/API-key/model-pack/OM management)
  *   - github routes (only when `githubReady`)
  *   - linear routes (only when `linearReady`)
- *   - kb routes (only when `kbRoot` is set)
+ *   - kb routes (only when `kbMounts` is set)
  */
 export function assembleWebApiRoutes(deps: WebApiRoutesDeps): ApiRoute[] {
   return [
@@ -343,6 +347,6 @@ export function assembleWebApiRoutes(deps: WebApiRoutesDeps): ApiRoute[] {
     ...(deps.linearReady ? buildLinearRoutes({ baseUrl: deps.publicOrigin }) : []),
     ...(deps.intakeReady ? buildIntakeRoutes() : []),
     ...(deps.factoryReady ? buildFactoryRoutes() : []),
-    ...(deps.kbRoot ? buildKbRoutes({ root: deps.kbRoot }) : []),
+    ...(deps.kbMounts ? buildKbRoutes(deps.kbMounts) : []),
   ];
 }
