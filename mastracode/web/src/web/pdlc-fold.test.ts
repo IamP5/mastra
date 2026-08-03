@@ -98,9 +98,9 @@ describe('resolvePdlcFold — fold on', () => {
     expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([repoRoot]);
   });
 
-  it('exposes kb_status/kb_commit/kb_add_product as kbTools', async () => {
+  it('exposes kb_status/kb_commit/kb_add_product/kb_share as kbTools', async () => {
     const fold = await resolvePdlcFold();
-    expect(Object.keys(fold!.kbTools).sort()).toEqual(['kb_add_product', 'kb_commit', 'kb_status']);
+    expect(Object.keys(fold!.kbTools).sort()).toEqual(['kb_add_product', 'kb_commit', 'kb_share', 'kb_status']);
   });
 
   it('builds runtimeConfig with repoRoot/mounts/activeMount/appName', async () => {
@@ -148,6 +148,52 @@ describe('resolvePdlcFold — fold on', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+describe('resolvePdlcFold — read-only wiring (ticket 19)', () => {
+  beforeEach(() => {
+    vi.stubEnv('PDLC_STUDIO', '1');
+    vi.stubEnv('PDLC_REPO_ROOT', repoRoot);
+  });
+
+  it('a freshly scaffolded repo (matching versions) is never read-only', async () => {
+    // Root mount explicitly, since the sole product bundle would otherwise be
+    // auto-selected and put readOnlyPaths: [repoRoot] via mount confinement
+    // alone — this test isolates the skew signal, not the mount-confinement one.
+    vi.stubEnv('PDLC_MOUNT', '.');
+    const fold = await resolvePdlcFold();
+    expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([]);
+    expect(fold!.runtimeConfig.pdlc.readOnly).toBeUndefined();
+  });
+
+  it('a repo whose committed schema is newer than bundled forces read-only regardless of mount', async () => {
+    vi.stubEnv('PDLC_MOUNT', '.');
+    const typesYamlPath = path.join(repoRoot, '.pdlc', 'schema', 'types.yaml');
+    const raw = fs.readFileSync(typesYamlPath, 'utf8');
+    fs.writeFileSync(typesYamlPath, raw.replace(/^schema_version: .*$/m, 'schema_version: 999'));
+
+    const fold = await resolvePdlcFold();
+    expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([repoRoot]);
+    expect(fold!.runtimeConfig.pdlc.readOnly?.reason).toBeTruthy();
+    expect(fold!.mountExtras.extraInstructions.some(entry => /read-only/i.test(entry))).toBe(true);
+  });
+
+  it('read-only: kbTools.kb_commit refuses; kb_status is unaffected', async () => {
+    const typesYamlPath = path.join(repoRoot, '.pdlc', 'schema', 'types.yaml');
+    const raw = fs.readFileSync(typesYamlPath, 'utf8');
+    fs.writeFileSync(typesYamlPath, raw.replace(/^min_app: .*$/m, 'min_app: "99.0.0"'));
+
+    const fold = await resolvePdlcFold();
+    type ToolExecute = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    const commitExecute = fold!.kbTools.kb_commit.execute as unknown as ToolExecute;
+    const commitResult = await commitExecute({});
+    expect(commitResult.state).toBe('needs-you');
+    expect(String(commitResult.message)).toMatch(/read-only/i);
+
+    const statusExecute = fold!.kbTools.kb_status.execute as unknown as ToolExecute;
+    const statusResult = await statusExecute({});
+    expect(String(statusResult.message)).not.toMatch(/read-only right now/i);
   });
 });
 

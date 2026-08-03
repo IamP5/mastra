@@ -11,10 +11,12 @@ import { buildKbShareTool } from './kb-share-tool.js';
 import { buildKbStatusTool } from './kb-status-tool.js';
 import type { KbToolPaths } from './kb-shared.js';
 
-export function buildKbTools({ repoRoot, mount }: KbToolPaths) {
+export function buildKbTools({ repoRoot, mount, readOnly }: KbToolPaths) {
+  // kb_status always works — even read-only, the PM can still see what
+  // state the KB is in. Only the write tools refuse.
   const kb_status = buildKbStatusTool({ repoRoot, mount });
-  const kb_commit = buildKbCommitTool({ repoRoot, mount });
-  const kb_add_product = buildKbAddProductTool({ repoRoot, mount });
-  const kb_share = buildKbShareTool({ repoRoot, mount });
+  const kb_commit = buildKbCommitTool({ repoRoot, mount, readOnly });
+  const kb_add_product = buildKbAddProductTool({ repoRoot, mount, readOnly });
+  const kb_share = buildKbShareTool({ repoRoot, mount, readOnly });
   return { kb_status, kb_commit, kb_add_product, kb_share };
 }

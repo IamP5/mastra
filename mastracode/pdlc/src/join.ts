@@ -17,13 +17,11 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { parseYamlSubset } from '../repo-template/pdlc/okf-check.mjs';
 import { askUntilValid, defaultTargetDir, readGlobalGitIdentity, validateAnswerLine, type AskFn } from './init.js';
 import { findRepoRoot } from './mount.js';
-
-const repoTemplateDir = fileURLToPath(new URL('../repo-template', import.meta.url));
+import { bundledSchemaVersion } from './skew.js';
 
 /** Raised for any PM-facing input/refusal discovered while joining. Never surfaces git/YAML vocabulary. */
 export class JoinInputError extends Error {}
@@ -82,12 +80,6 @@ export function repoNameFromUrl(url: string): string {
 
 function readManifestSchemaVersion(repoRoot: string): number {
   const raw = fs.readFileSync(path.join(repoRoot, '.pdlc', 'manifest.yaml'), 'utf8');
-  const parsed = parseYamlSubset(raw) as { schema_version?: string | number };
-  return Number(parsed.schema_version);
-}
-
-function bundledSchemaVersion(): number {
-  const raw = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'schema', 'types.yaml'), 'utf8');
   const parsed = parseYamlSubset(raw) as { schema_version?: string | number };
   return Number(parsed.schema_version);
 }

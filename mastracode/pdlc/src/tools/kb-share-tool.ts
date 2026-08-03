@@ -17,7 +17,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
 import { runShare } from '../share.js';
-import type { KbToolPaths } from './kb-shared.js';
+import { refuseReadOnly, type KbToolPaths } from './kb-shared.js';
 
 export const kbShareOutputSchema = z.looseObject({
   state: z.string(),
@@ -27,7 +27,7 @@ export const kbShareOutputSchema = z.looseObject({
   repoUrl: z.string().optional(),
 });
 
-export function buildKbShareTool({ repoRoot, mount }: KbToolPaths) {
+export function buildKbShareTool({ repoRoot, mount, readOnly }: KbToolPaths) {
   return createTool({
     id: 'kb_share',
     description:
@@ -45,6 +45,7 @@ export function buildKbShareTool({ repoRoot, mount }: KbToolPaths) {
     }),
     outputSchema: kbShareOutputSchema,
     execute: async ({ repo, visibility, cadence }) => {
+      if (readOnly) return refuseReadOnly(readOnly);
       try {
         return await runShare({ repoRoot, mount, repo, visibility, cadence });
       } catch (err) {

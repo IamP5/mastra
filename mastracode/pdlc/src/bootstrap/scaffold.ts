@@ -6,16 +6,15 @@
 // existing repo. Neither invents prose — every written string is either
 // structural or a verbatim wizard answer.
 
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHECKER_VERSION, parseFrontmatter, parseYamlSubset } from '../../repo-template/pdlc/okf-check.mjs';
+import { parseFrontmatter, parseYamlSubset } from '../../repo-template/pdlc/okf-check.mjs';
+import { writeManifest } from '../manifest.js';
 import { copyDir, stampTree } from './template.js';
 
 const repoTemplateDir = fileURLToPath(new URL('../../repo-template', import.meta.url));
-const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 export class ScaffoldError extends Error {}
 
@@ -54,8 +53,11 @@ export interface ScaffoldResult {
   repoRoot: string;
 }
 
-const COMMITTER_NAME = 'pdlc-studio';
-const COMMITTER_EMAIL = 'pdlc-studio@localhost';
+// Exported for reuse by src/doctor.ts and src/migrate.ts (ticket 19) — every
+// tool-authored commit (recovery, checker update, migration) uses the same
+// committer identity as the scaffolder's own commits.
+export const COMMITTER_NAME = 'pdlc-studio';
+export const COMMITTER_EMAIL = 'pdlc-studio@localhost';
 
 // ---------------------------------------------------------------------------
 // slug helpers
@@ -127,7 +129,7 @@ function readGlobalGitConfig(key: string, env: NodeJS.ProcessEnv): string | unde
   }
 }
 
-function resolveAuthor(opts: ScaffoldOptions, env: NodeJS.ProcessEnv): Author {
+export function resolveAuthor(opts: ScaffoldOptions, env: NodeJS.ProcessEnv): Author {
   if (opts.author) return opts.author;
   const name = readGlobalGitConfig('user.name', env);
   const email = readGlobalGitConfig('user.email', env);
@@ -139,7 +141,7 @@ function resolveAuthor(opts: ScaffoldOptions, env: NodeJS.ProcessEnv): Author {
   return { name, email };
 }
 
-function assertGitAvailable(env: NodeJS.ProcessEnv): void {
+export function assertGitAvailable(env: NodeJS.ProcessEnv): void {
   try {
     execFileSync('git', ['--version'], { stdio: 'pipe', env });
   } catch {
@@ -147,7 +149,7 @@ function assertGitAvailable(env: NodeJS.ProcessEnv): void {
   }
 }
 
-function buildCommitEnv(env: NodeJS.ProcessEnv, author: Author): NodeJS.ProcessEnv {
+export function buildCommitEnv(env: NodeJS.ProcessEnv, author: Author): NodeJS.ProcessEnv {
   return {
     ...env,
     GIT_AUTHOR_NAME: author.name,
@@ -158,7 +160,7 @@ function buildCommitEnv(env: NodeJS.ProcessEnv, author: Author): NodeJS.ProcessE
 }
 
 /** Runs the committed `.pdlc/okf-check.mjs` inside `root` — the exact copy a joiner would run, not in-process runCheck(). */
-function runGate(root: string, env: NodeJS.ProcessEnv): void {
+export function runGate(root: string, env: NodeJS.ProcessEnv): void {
   try {
     execFileSync(process.execPath, [path.join('.pdlc', 'okf-check.mjs')], { cwd: root, stdio: 'pipe', env });
   } catch (err) {
@@ -166,40 +168,6 @@ function runGate(root: string, env: NodeJS.ProcessEnv): void {
     const output = [e.stdout?.toString(), e.stderr?.toString()].filter(Boolean).join('\n');
     throw new GateRedError(root, output);
   }
-}
-
-// ---------------------------------------------------------------------------
-// manifest generation — .pdlc/manifest.yaml is generated, never templated
-// ---------------------------------------------------------------------------
-
-function sha256File(absPath: string): string {
-  return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
-}
-
-function writeManifest(root: string): void {
-  const pkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string };
-  const registry = parseYamlSubset(fs.readFileSync(path.join(root, '.pdlc', 'schema', 'types.yaml'), 'utf8')) as {
-    schema_version: string | number;
-  };
-  const assets = [
-    { assetPath: '.pdlc/okf-check.mjs', sha256: sha256File(path.join(root, '.pdlc', 'okf-check.mjs')) },
-    { assetPath: '.pdlc/pdlc-sync.mjs', sha256: sha256File(path.join(root, '.pdlc', 'pdlc-sync.mjs')) },
-    { assetPath: '.pdlc/hooks.json', sha256: sha256File(path.join(root, '.pdlc', 'hooks.json')) },
-    {
-      assetPath: '.pdlc/hooks/session-init.sh',
-      sha256: sha256File(path.join(root, '.pdlc', 'hooks', 'session-init.sh')),
-    },
-  ];
-  const lines = [
-    'manifest_version: 1',
-    `dist_version: ${pkg.version}`,
-    `checker_version: ${CHECKER_VERSION}`,
-    `schema_version: ${String(registry.schema_version)}`,
-    'assets:',
-    ...assets.map((a) => `  - { path: ${a.assetPath}, sha256: ${a.sha256} }`),
-    '',
-  ];
-  fs.writeFileSync(path.join(root, '.pdlc', 'manifest.yaml'), lines.join('\n'));
 }
 
 // ---------------------------------------------------------------------------

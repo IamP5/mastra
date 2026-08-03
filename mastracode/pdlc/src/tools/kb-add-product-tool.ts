@@ -18,7 +18,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
 import { addProduct, ScaffoldError, type Author } from '../bootstrap/scaffold.js';
-import type { KbToolPaths } from './kb-shared.js';
+import { refuseReadOnly, type KbToolPaths } from './kb-shared.js';
 
 export const kbAddProductOutputSchema = z.looseObject({
   state: z.string(),
@@ -54,7 +54,7 @@ export function translateAddProductError(err: unknown): string {
   return `Couldn't add that product: ${reason}`;
 }
 
-export function buildKbAddProductTool({ repoRoot, mount }: KbToolPaths) {
+export function buildKbAddProductTool({ repoRoot, mount, readOnly }: KbToolPaths) {
   return createTool({
     id: 'kb_add_product',
     description:
@@ -65,6 +65,7 @@ export function buildKbAddProductTool({ repoRoot, mount }: KbToolPaths) {
     }),
     outputSchema: kbAddProductOutputSchema,
     execute: async ({ productName, productDesc }) => {
+      if (readOnly) return refuseReadOnly(readOnly);
       if (mount !== repoRoot) {
         return {
           state: 'needs-you',

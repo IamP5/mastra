@@ -13,6 +13,13 @@ export interface KbToolPaths {
   repoRoot: string;
   /** Absolute path to the resolved session mount (repoRoot or a product bundle). */
   mount: string;
+  /** Set when `assessSkew` (src/skew.ts) put this repo in read-only mode — write tools refuse instead of running. */
+  readOnly?: { reason: string };
+}
+
+/** Typed refusal shared by every write tool (kb_commit/kb_add_product/kb_share) when the repo is read-only. kb_status keeps working regardless. */
+export function refuseReadOnly(readOnly: { reason: string }): { state: string; message: string } {
+  return { state: 'needs-you', message: `This value stream is read-only right now. ${readOnly.reason}` };
 }
 
 /** `--scope` value: mount-relative path from repoRoot, or "." at the root mount. */

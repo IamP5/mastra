@@ -24,8 +24,10 @@ import { PdlcDirtyTreeProcessor } from '../../../pdlc/src/processors/dirty-tree.
 import { buildPdlcHarnessConfig, PDLC_CONFIG_DIR } from '../../../pdlc/src/config.js';
 import { findRepoRoot, resolveMounts, selectMount } from '../../../pdlc/src/mount.js';
 import type { Mount } from '../../../pdlc/src/mount.js';
+import { assessSkew, bundledCheckerVersion, bundledSchemaVersion } from '../../../pdlc/src/skew.js';
 import { buildPdlcSubagents } from '../../../pdlc/src/subagents.js';
 import { buildKbTools } from '../../../pdlc/src/tools/kb-tools.js';
+import { getCurrentVersion } from '../../../pdlc/src/version.js';
 import { isWebAuthEnabled } from './auth.js';
 
 /** `['1','true','yes','on']` idiom shared with T0_CODE (src/mastra/index.ts). */
@@ -42,6 +44,8 @@ export interface PdlcRuntimeConfig {
     activeMount: string;
     onboarded: boolean;
     appName: 'pdlc-studio';
+    /** Set when `assessSkew` (ticket 19) put this repo in read-only mode — the SPA banners it. */
+    readOnly?: { reason: string };
   };
 }
 
@@ -98,6 +102,21 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
   }
   const harness = buildPdlcHarnessConfig(harnessDir);
 
+  // Version skew (ticket 19, spec invariant 4) — mirrors buildPdlcCreateOptions
+  // exactly. This function does NOT call buildPdlcCreateOptions (see the
+  // file-level doc comment), so the same wiring must be applied here too, or
+  // the studio surface (the default UX) is left unprotected.
+  const skew = assessSkew({
+    repoRoot,
+    appVersion: getCurrentVersion(),
+    bundledSchemaVersion: bundledSchemaVersion(),
+    bundledCheckerVersion: bundledCheckerVersion(),
+  });
+  const readOnly = skew.mode === 'read-only' ? { reason: skew.reason } : undefined;
+  const extraInstructions = readOnly
+    ? [...harness.extraInstructions, `This value stream needs a newer pdlc-studio to open for editing — it is read-only right now. ${readOnly.reason}`]
+    : harness.extraInstructions;
+
   // stderr, not stdout: pdlc-fold-print.ts (the out-of-process dev-plugin
   // helper, see vite.config.ts) writes the resolved runtimeConfig as JSON to
   // stdout right after this call resolves. A stdout console.log here would
@@ -114,7 +133,7 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
       cwd: repoRoot,
       extraSkillPaths: harness.extraSkillPaths,
       extraCommandPaths: harness.extraCommandPaths,
-      extraInstructions: harness.extraInstructions,
+      extraInstructions,
       extraInputProcessors: [new PdlcDirtyTreeProcessor(repoRoot)],
       // Guarded: buildPdlcSubagents → buildInstructions reads skill/protocol
       // files off disk with no existence check of its own (subagents.ts
@@ -125,10 +144,10 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
       subagents: harnessExists ? buildPdlcSubagents(harnessDir) : [],
       initialState: {
         projectPath: activeMount,
-        readOnlyPaths: activeMount === repoRoot ? [] : [repoRoot],
+        readOnlyPaths: readOnly ? [repoRoot] : activeMount === repoRoot ? [] : [repoRoot],
       },
     },
-    kbTools: buildKbTools({ repoRoot, mount: activeMount }),
+    kbTools: buildKbTools({ repoRoot, mount: activeMount, readOnly }),
     runtimeConfig: {
       authEnabled: isWebAuthEnabled(),
       storagePrefix: 'pdlc',
@@ -140,6 +159,7 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
         // 18's launcher — this is only the env pass-through seam.
         onboarded: isTruthyEnv(process.env.PDLC_ONBOARDED),
         appName: 'pdlc-studio',
+        ...(readOnly ? { readOnly } : {}),
       },
     },
   };

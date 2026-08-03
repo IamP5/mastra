@@ -8,7 +8,7 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-import { findingsToPmLines, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
+import { findingsToPmLines, refuseReadOnly, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
 
 export const kbCommitOutputSchema = z.looseObject({
   state: z.string(),
@@ -49,7 +49,7 @@ export function translateCommit(result: Record<string, unknown>): { state: strin
   return { state: 'needs-you', message: 'Something unexpected happened while saving.' };
 }
 
-export function buildKbCommitTool({ repoRoot, mount }: KbToolPaths) {
+export function buildKbCommitTool({ repoRoot, mount, readOnly }: KbToolPaths) {
   const scope = scopeArg(repoRoot, mount);
 
   return createTool({
@@ -66,6 +66,7 @@ export function buildKbCommitTool({ repoRoot, mount }: KbToolPaths) {
     }),
     outputSchema: kbCommitOutputSchema,
     execute: async ({ intent }) => {
+      if (readOnly) return refuseReadOnly(readOnly);
       try {
         const args = ['commit', '--json', '--scope', scope];
         if (intent) args.push('--intent', intent);

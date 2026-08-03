@@ -42,8 +42,10 @@ import { drainPipedStdin, reopenStdinFromTTY } from '@mastra/code-sdk/utils/stdi
 import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
+import { runDoctor } from './doctor.js';
 import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
 import { JoinInputError, runJoinCommand } from './join.js';
+import { runMigrate } from './migrate.js';
 import { findRepoRoot, resolveMounts, selectMount, stripBooleanFlag, stripMountFlag, stripValueFlag } from './mount.js';
 import { resolveServerDir, runStudio } from './serve.js';
 import { getCurrentVersion } from './version.js';
@@ -167,6 +169,58 @@ async function runJoinDispatch(): Promise<void> {
   const { repoRoot } = result;
   await tuiMain(repoRoot, repoRoot);
   return;
+}
+
+/**
+ * `pdlc doctor` — dispatched from `main()` alongside `init`/`join`, before
+ * mount resolution and `hasHeadlessFlag`/`runMCCli`'s strict:false parser
+ * (same bug class those two already document: a bare positional would
+ * otherwise be swallowed as a headless prompt). Unlike `init`/`join`, doctor
+ * needs an EXISTING repo — `findRepoRoot` from the cwd, never `selectMount`
+ * (report-only by default, so there is no mount-confinement concern here).
+ */
+async function runDoctorDispatch(): Promise<void> {
+  const repoRoot = findRepoRoot(process.cwd());
+  if (!repoRoot) {
+    process.stderr.write('pdlc: run pdlc doctor inside a value-stream repo.\n');
+    process.exit(1);
+  }
+
+  const fixIndexes = stripValueFlag('--fix-indexes');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (question: string): Promise<string> => rl.question(question);
+  try {
+    const report = await runDoctor({ repoRoot, fixIndexesDir: fixIndexes.present ? (fixIndexes.value ?? '.') : undefined }, { ask });
+    if (report.stopped) process.exitCode = 1;
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * `pdlc migrate` — same pre-mount dispatch shape as `doctor`. Refuses
+ * outside an interactive terminal (`runMigrate`'s own TTY gate) — this
+ * dispatch only ever runs on the real interactive-TTY path, so it always
+ * passes a live `ask`.
+ */
+async function runMigrateDispatch(): Promise<void> {
+  const repoRoot = findRepoRoot(process.cwd());
+  if (!repoRoot) {
+    process.stderr.write('pdlc: run pdlc migrate inside a value-stream repo.\n');
+    process.exit(1);
+  }
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (question: string): Promise<string> => rl.question(question);
+  try {
+    const result = await runMigrate({ repoRoot }, { ask });
+    if (!result.ok) {
+      process.stderr.write(`pdlc: ${result.reason ?? 'migration did not complete'}\n`);
+      process.exitCode = 1;
+    }
+  } finally {
+    rl.close();
+  }
 }
 
 async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | null, initialMessage?: string) {
@@ -367,6 +421,18 @@ async function main() {
   // as a headless prompt (ticket 10's risk note, same bug class).
   if (process.argv[2] === 'join') {
     return runJoinDispatch();
+  }
+
+  // `pdlc doctor`/`pdlc migrate` (ticket 19) are the same pre-mount,
+  // pre-repo-selection dispatch shape as `init`/`join` — they must dispatch
+  // here too, before `hasHeadlessFlag`/`runMCCli`'s strict:false parser would
+  // otherwise swallow the bare positional as a headless prompt (the same
+  // bug class documented above for `init`/`join`).
+  if (process.argv[2] === 'doctor') {
+    return runDoctorDispatch();
+  }
+  if (process.argv[2] === 'migrate') {
+    return runMigrateDispatch();
   }
 
   // Strip pdlc-specific flags out of argv before anything reads it — the
