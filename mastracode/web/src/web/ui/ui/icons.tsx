@@ -2,6 +2,8 @@
 // so icons inherit text color and theme automatically. Kept tiny and
 // dependency-free.
 
+import { getAppName } from '../runtime-config';
+
 type IconProps = { size?: number; className?: string; title?: string };
 
 function svg(path: React.ReactNode, size = 16, className?: string, title?: string) {
@@ -52,19 +54,43 @@ export function LogoMark({ size = 24, className }: IconProps) {
 }
 
 /** The "MASTRA CODE" wordmark in half-block ASCII art, mirroring the TUI
- *  banner. Rendered as the empty-state hero. */
+ *  banner. Rendered as the empty-state hero for the stock distribution. */
 const WORDMARK_ART = `█▀▄▀█ ▄▀█ █▀ ▀█▀ █▀█ ▄▀█   █▀▀ █▀█ █▀▄ █▀▀
 █ ▀ █ █▀█ ▀█  █  █▀▄ █▀█   █   █ █ █ █ █▀▀
 ▀   ▀ ▀ ▀ ▀▀  ▀  ▀ ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀▀  ▀▀▀`;
 
+const STOCK_APP_NAME = 'Mastra Code';
+
+/**
+ * The empty-state / sign-in hero. Stock MastraCode renders the ASCII-art
+ * wordmark above; a distribution fold (e.g. pdlc-studio, via
+ * `window.__MASTRACODE_CONFIG__.pdlc.appName` — see runtime-config.ts)
+ * renders its own app name as styled text in the same slot instead, so the
+ * default empty-chat and sign-in screens don't leak "Mastra Code" branding
+ * into a white-labeled distribution.
+ */
 export function Wordmark({ className }: { className?: string }) {
+  const appName = getAppName();
+  const isStock = appName === STOCK_APP_NAME;
+
+  if (isStock) {
+    return (
+      <pre
+        className={`m-0 select-none overflow-x-auto whitespace-pre font-mono text-xs leading-[1.25] text-icon6${className ? ` ${className}` : ''}`}
+        aria-label={appName}
+      >
+        {WORDMARK_ART}
+      </pre>
+    );
+  }
+
   return (
-    <pre
-      className={`m-0 select-none overflow-x-auto whitespace-pre font-mono text-xs leading-[1.25] text-icon6${className ? ` ${className}` : ''}`}
-      aria-label="Mastra Code"
+    <div
+      className={`m-0 select-none font-mono text-2xl font-bold tracking-tight text-icon6${className ? ` ${className}` : ''}`}
+      aria-label={appName}
     >
-      {WORDMARK_ART}
-    </pre>
+      {appName}
+    </div>
   );
 }
 

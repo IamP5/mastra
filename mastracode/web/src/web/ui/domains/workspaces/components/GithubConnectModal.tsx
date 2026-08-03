@@ -4,6 +4,7 @@ import { useApiConfig } from '../../../../../shared/api/config';
 import { useKeyDown } from '../../../lib/hooks';
 import { CloseIcon, FolderIcon, LogoMark, SearchIcon } from '../../../ui/icons';
 import { SkeletonRows } from '../../../ui/SkeletonRows';
+import { getAppName } from '../../../runtime-config';
 import { useGithubReposQuery } from '../hooks/useGithubRepos';
 import { useCreateGithubProjectMutation } from '../hooks/useProjects';
 import type { GithubRepo, GithubStatus } from '../services/github';
@@ -77,7 +78,7 @@ export function GithubConnectModal({ status, onProjectCreated, onClose }: Github
         {!connected ? (
           <>
             <p className="mb-4 mt-0 text-ui-sm leading-relaxed text-icon3">
-              Install the MastraCode GitHub App to pick repositories you have access to and turn them into projects.
+              Install the {getAppName()} GitHub App to pick repositories you have access to and turn them into projects.
               Each repo is cloned into its own isolated cloud sandbox when you open it.
             </p>
             {/* Hide the connect button when the feature is disabled — /auth/github/connect won't exist */}

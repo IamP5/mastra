@@ -92,12 +92,19 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
   const activeMount = selectMount({ repoRoot, bundles: mounts, cwd: process.cwd(), mountArg: process.env.PDLC_MOUNT });
 
   const harnessDir = resolveHarnessDir();
-  if (!existsSync(harnessDir)) {
+  const harnessExists = existsSync(harnessDir);
+  if (!harnessExists) {
     console.warn(`[pdlc-studio] harness dir not found at ${harnessDir} — set PDLC_HARNESS_DIR. Running without harness.`);
   }
   const harness = buildPdlcHarnessConfig(harnessDir);
 
-  console.log(
+  // stderr, not stdout: pdlc-fold-print.ts (the out-of-process dev-plugin
+  // helper, see vite.config.ts) writes the resolved runtimeConfig as JSON to
+  // stdout right after this call resolves. A stdout console.log here would
+  // land on the same stream ahead of that JSON and break `JSON.parse` in
+  // `resolvePdlcRuntimeConfigSync` — silently, since that parse failure is
+  // swallowed and just caches `undefined`.
+  console.error(
     `[pdlc-studio] PDLC_STUDIO set — mounting pdlc-studio from ${repoRoot} (mount: ${activeMount === repoRoot ? '.' : activeMount}, config dir ${PDLC_CONFIG_DIR}).`,
   );
 
@@ -109,7 +116,13 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
       extraCommandPaths: harness.extraCommandPaths,
       extraInstructions: harness.extraInstructions,
       extraInputProcessors: [new PdlcDirtyTreeProcessor(repoRoot)],
-      subagents: buildPdlcSubagents(harnessDir),
+      // Guarded: buildPdlcSubagents → buildInstructions reads skill/protocol
+      // files off disk with no existence check of its own (subagents.ts
+      // readSkillBody/readProtocol) — running it against a missing harness
+      // dir throws ENOENT and would kill boot. Degrade to no subagents
+      // instead, matching buildPdlcHarnessConfig's own existsSync-guarded
+      // degradation for the harness dir.
+      subagents: harnessExists ? buildPdlcSubagents(harnessDir) : [],
       initialState: {
         projectPath: activeMount,
         readOnlyPaths: activeMount === repoRoot ? [] : [repoRoot],

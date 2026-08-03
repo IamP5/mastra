@@ -1,10 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { scaffoldValueStream } from '../../../pdlc/src/bootstrap/scaffold.js';
 import { resolvePdlcFold } from './pdlc-fold.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const fixedOpts = {
   author: { name: 'PM Test', email: 'pm@example.com' },
@@ -127,5 +131,45 @@ describe('resolvePdlcFold — fold on', () => {
     vi.stubEnv('PDLC_MOUNT', 'products/checkout');
     const fold = await resolvePdlcFold();
     expect(fold!.mountExtras.initialState.projectPath).toBe(path.join(repoRoot, 'products', 'checkout'));
+  });
+
+  // Review finding 3: buildPdlcSubagents' buildInstructions → readSkillBody/
+  // readProtocol read harness files with no existence guard of their own —
+  // resolving the fold against a missing harness dir must degrade to no
+  // subagents, not throw ENOENT out of `resolvePdlcFold()` and kill boot.
+  it('degrades to empty subagents when the harness dir does not exist', async () => {
+    const missingHarnessDir = path.join(workDir, 'no-such-harness-dir');
+    vi.stubEnv('PDLC_HARNESS_DIR', missingHarnessDir);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fold = await resolvePdlcFold();
+      expect(fold).toBeDefined();
+      expect(fold!.mountExtras.subagents).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
+
+describe('resolvePdlcFold — stdout hygiene', () => {
+  // Review finding 2: pdlc-fold-print.ts (the out-of-process helper the Vite
+  // dev plugin shells out to, see vite.config.ts) writes the resolved
+  // runtimeConfig as JSON to stdout. If resolvePdlcFold() ever logs to
+  // stdout instead of stderr, that log line lands ahead of the JSON and
+  // `JSON.parse` in the caller throws (silently swallowed there, caching
+  // `undefined` forever) — so stdout must be clean, parseable JSON.
+  it('pdlc-fold-print.ts prints only parseable JSON on stdout with PDLC_STUDIO=1', () => {
+    const tsxBin = path.resolve(here, '../../node_modules/.bin/tsx');
+    const script = path.resolve(here, 'pdlc-fold-print.ts');
+    const out = execFileSync(tsxBin, [script], {
+      cwd: path.resolve(here, '../..'),
+      env: { ...process.env, PDLC_STUDIO: '1', PDLC_REPO_ROOT: repoRoot },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    expect(() => JSON.parse(out.trim())).not.toThrow();
+    const parsed = JSON.parse(out.trim());
+    expect(parsed).toMatchObject({ storagePrefix: 'pdlc', pdlc: { repoRoot } });
   });
 });

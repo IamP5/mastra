@@ -25,7 +25,7 @@ const here = dirname(fileURLToPath(import.meta.url));
  * `vite dev`.
  */
 let pdlcRuntimeConfigCache: object | undefined | 'unresolved' = 'unresolved';
-function resolvePdlcRuntimeConfigSync(): object | undefined {
+function resolvePdlcRuntimeConfigSync(env: NodeJS.ProcessEnv): object | undefined {
   if (pdlcRuntimeConfigCache !== 'unresolved') return pdlcRuntimeConfigCache;
   try {
     const tsxBin = resolve(here, '../../node_modules/.bin/tsx');
@@ -34,7 +34,12 @@ function resolvePdlcRuntimeConfigSync(): object | undefined {
       // Matches the cwd `t0HarnessDir`/`resolveHarnessDir` assume in
       // src/mastra/index.ts / pdlc-fold.ts: the package root (mastracode/web).
       cwd: resolve(here, '../..'),
-      env: process.env,
+      // `web:dev` wraps only the API server in `varlock run --`; this Vite
+      // process runs bare, so .env-only vars (PDLC_STUDIO, PDLC_REPO_ROOT,
+      // etc. — see .env.schema) never reach `process.env` on their own. Pass
+      // the same merged `loadEnv(mode) + process.env` object the caller
+      // already built for `authEnabled`, so the subprocess sees them too.
+      env: { ...env, ...process.env },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -65,7 +70,7 @@ function runtimeConfigPlugin(mode: string): Plugin {
     transformIndexHtml() {
       const env = { ...loadEnv(mode, resolve(here, '../..'), ''), ...process.env };
       const authEnabled = Boolean(env.WORKOS_API_KEY && env.WORKOS_CLIENT_ID);
-      const pdlcRuntimeConfig = resolvePdlcRuntimeConfigSync();
+      const pdlcRuntimeConfig = resolvePdlcRuntimeConfigSync(env);
       return [
         {
           tag: 'script',
