@@ -31,6 +31,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { Middleware } from '@mastra/core/server';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import { resolveModel } from '@mastra/code-sdk/agents/model';
 import { TokenOptProcessor } from '../../../t0/src/token-opt/processor.js';
@@ -252,14 +253,6 @@ const prepared = await prepareAgentControllerMount({
     // enabled) covers it; it always passes `/api`, `/web`, `/auth` through.
     const uiDist = resolveUiDistDir();
     const spa = uiDist ? [createSpaStaticMiddleware(uiDist, { runtimeConfig: pdlcFold?.runtimeConfig })] : [];
-    // pdlc-studio per-boot token gate (ticket 17): enabled solely by
-    // PDLC_BOOT_TOKEN being a non-empty env var, independent of the pdlc fold
-    // itself — keyed on the token alone so stock/platform builds (no
-    // PDLC_BOOT_TOKEN) are byte-unaffected. Prepended first: it must run
-    // before the WorkOS gate and the SPA (which answers `/`), and there are
-    // no exempt paths — see boot-token.ts.
-    const bootToken = process.env.PDLC_BOOT_TOKEN;
-    const bootGate = bootToken ? [createBootTokenGate(bootToken)] : [];
     // Loopback binding for the pdlc-studio prebuilt server: serverOptions.host
     // takes precedence over MASTRA_HOST in the deployer, so the fold returns
     // it explicitly rather than relying on the env var alone (an omitted
@@ -267,19 +260,19 @@ const prepared = await prepareAgentControllerMount({
     // must never affect the platform/stock server's bind address.
     const host = pdlcFold ? { host: process.env.MASTRA_HOST ?? '127.0.0.1' } : {};
     if (!webAuthEnabled || !authProvider) {
-      // Auth disabled: boot gate (if any) + SPA + CORS only.
-      const middleware = [...bootGate, ...spa];
-      return { ...(middleware.length ? { middleware } : {}), ...cors, ...onError, ...host };
+      // Auth disabled: SPA + CORS only. The boot gate (if any) is wired
+      // separately via `mastra.setServerMiddleware` below — see the comment
+      // there for why `server.middleware` can't carry it.
+      return { ...(spa.length ? { middleware: spa } : {}), ...cors, ...onError, ...host };
     }
 
     // Ordered middleware. The deployer applies these AFTER its context
     // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
-    //   0. bootGate — pdlc-studio per-boot token check (no exempt paths).
     //   1. gate  — validates the WorkOS session, stashes the user, and 401s /
     //              redirects unauthenticated requests. Skips public `/auth/*`.
     //   2. spa   — serves the built UI for everything the server doesn't own.
     return {
-      middleware: [...bootGate, createWebAuthGate(authProvider), ...spa],
+      middleware: [createWebAuthGate(authProvider), ...spa],
       ...cors,
       ...onError,
       ...host,
@@ -294,6 +287,40 @@ const prepared = await prepareAgentControllerMount({
 // `prepared.mastraArgs` already carries the controller (via `agentControllers`),
 // storage, and the assembled `server` config (middleware + apiRoutes + cors).
 export const mastra = new Mastra(prepared.mastraArgs);
+
+// pdlc-studio per-boot token gate (ticket 17): enabled solely by
+// PDLC_BOOT_TOKEN being a non-empty env var, independent of the pdlc fold
+// itself — keyed on the token alone so stock/platform builds (no
+// PDLC_BOOT_TOKEN) are byte-unaffected.
+//
+// Wired via `mastra.setServerMiddleware` (core API, NOT `server.middleware`
+// in `buildServerConfig` above) because the deployer applies these two paths
+// at very different points in Hono's registration-order dispatch
+// (packages/deployer/src/server/index.ts): `mastra.getServerMiddleware()` is
+// applied immediately after the context middleware — BEFORE
+// `setupBrowserStream` registers the `/browser/:agentId/stream` WS-upgrade
+// route and BEFORE the `/health` endpoint — while `server.middleware` is
+// applied much later, after CORS, `/health`, and the browser-stream route are
+// already live. A gate wired through `server.middleware` alone never sees
+// requests to those two paths, letting them bypass the boot token entirely.
+// `setServerMiddleware([{ path: '*', handler: ... }])` closes that gap by
+// running before everything the deployer registers.
+const bootToken = process.env.PDLC_BOOT_TOKEN;
+if (bootToken) {
+  // Cast needed for the same reason the deployer itself casts middleware
+  // handlers when dispatching `{ path, handler }` entries (see
+  // `app.use(middleware.path, middleware.handler as unknown as
+  // HonoMiddlewareHandler)` in `packages/deployer/src/server/index.ts`):
+  // `@mastra/core`'s bundled `hono` types (from its own `dist/_types`) are a
+  // structurally-identical but nominally distinct instantiation from the
+  // `hono` this package imports its own `Context`/`MiddlewareHandler` types
+  // from, so `Context`'s `[GET_MATCH_RESULT]` brand fails identity even
+  // though both resolve to the same `hono@^4.12` shape at runtime. `as any`
+  // sidesteps the type-identity mismatch; the runtime value is unchanged —
+  // still the exact function `createBootTokenGate` returns.
+  const bootGateMiddleware: Middleware[] = [{ path: '*', handler: createBootTokenGate(bootToken) as any }];
+  mastra.setServerMiddleware(bootGateMiddleware);
+}
 
 // Post-construct boot: initialize the controller (which now inherits this
 // instance's storage) and start its workers. Runs at module load via top-level

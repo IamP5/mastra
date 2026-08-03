@@ -12,10 +12,19 @@
  * were WorkOS ever layered on top, and `/assets/*`) must carry it too.
  *
  * Wiring: `createBootTokenGate` returns a bare Hono middleware handler, the
- * same shape as `createWebAuthGate` (see auth.ts) — prepended to
- * `server.middleware` in `src/mastra/index.ts`, ahead of the WorkOS gate and
- * the SPA static middleware (which answers `/`), so nothing downstream ever
- * sees an unauthenticated request.
+ * same shape as `createWebAuthGate` (see auth.ts) — but it is NOT wired
+ * through `server.middleware` in `buildServerConfig` (`src/mastra/index.ts`).
+ * The deployer (packages/deployer/src/server/index.ts) applies
+ * `mastra.getServerMiddleware()` immediately after its context middleware —
+ * before it registers `/health` and the `/browser/:agentId/stream`
+ * WebSocket-upgrade route — while `server.middleware` is applied much later,
+ * after both are already live. A gate wired only through `server.middleware`
+ * would never see requests to those two paths. So the entry instead calls
+ * `mastra.setServerMiddleware([{ path: '*', handler: createBootTokenGate(...) }])`
+ * on the constructed `Mastra` instance right after `new Mastra(...)`, ahead
+ * of the WorkOS gate and the SPA static middleware (which answers `/`), so
+ * nothing downstream — including `/health` and the browser-stream upgrade —
+ * ever sees an unauthenticated request.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 
