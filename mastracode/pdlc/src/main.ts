@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Main entry point for the pdlc-studio TUI — a custom coding-agent
- * distribution built on the Mastra Code SDK (`createMastraCode`) and TUI
- * (`MastraTUI`), mounted on a value-stream repo's OKF bundle.
+ * Main entry point for pdlc-studio — dispatches either to the browser studio
+ * (default, ticket 17) or the TUI (`--tui`, or as a fallback when no
+ * prebuilt server is shipped/found), a custom coding-agent distribution
+ * built on the Mastra Code SDK (`createMastraCode`) and TUI (`MastraTUI`),
+ * mounted on a value-stream repo's OKF bundle.
  *
  * Mirrors mastracode/t0/src/main.ts, with:
  * - configDir '.pdlc' instead of '.t0-code'
@@ -15,11 +17,21 @@
  * - appName 'pdlc-studio' (renders the neutral banner)
  * - extraTools (kb_status/kb_commit) and extraInputProcessors (the dirty-tree
  *   reminder) wired via buildPdlcCreateOptions (see src/create-options.ts)
+ * - on the interactive-TTY path, boots the CI-prebuilt server+SPA (ticket 17,
+ *   see src/serve.ts) instead of the TUI by default
  *
  * No token-opt or workflows — those are t0-only.
+ *
+ * `./app-data.js` MUST stay the first import — it sets `MASTRA_APP_DATA_DIR`
+ * (only if unset) as a module-import side effect, and ESM executes imports in
+ * declaration order, so this runs before `@mastra/code-sdk` (or anything
+ * transitively importing it) ever reads `getAppDataDir()`. See app-data.ts.
  */
+import './app-data.js';
+
 import fs from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
 
 import { createMastraCode } from '@mastra/code-sdk';
 import { isStreamDestroyedError } from '@mastra/code-sdk/error-classification';
@@ -32,8 +44,12 @@ import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
 import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
 import { JoinInputError, runJoinCommand } from './join.js';
-import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from './mount.js';
+import { findRepoRoot, resolveMounts, selectMount, stripBooleanFlag, stripMountFlag, stripValueFlag } from './mount.js';
+import { resolveServerDir, runStudio } from './serve.js';
 import { getCurrentVersion } from './version.js';
+
+/** Absolute pdlc package root — `harness/` and (when shipped) `server/` live here. */
+const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
 
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
 let mcpManager: Awaited<ReturnType<typeof createMastraCode>>['mcpManager'];
@@ -354,7 +370,7 @@ async function main() {
   }
 
   // Strip pdlc-specific flags out of argv before anything reads it — the
-  // SDK's headless arg parser is strict:false, so a stray --mount would
+  // SDK's headless arg parser is strict:false, so a stray flag would
   // otherwise be swallowed as a positional prompt.
   const hadMountFlag = process.argv.includes('--mount');
   const mountArg = stripMountFlag();
@@ -362,17 +378,36 @@ async function main() {
     process.stderr.write('pdlc: --mount requires a path (e.g. --mount products/<name> or --mount .)\n');
     process.exit(1);
   }
+
+  // Studio-boot flags (ticket 17): --tui keeps the terminal UI instead of
+  // booting the browser studio; --no-open/--port tune the studio boot.
+  // Stripped here — before hasHeadlessFlag/runMCCli's strict:false parser —
+  // for the exact same reason --mount is (see stripMountFlag's doc comment).
+  const tuiRequested = stripBooleanFlag('--tui');
+  const noOpen = stripBooleanFlag('--no-open');
+  const hadPortFlag = process.argv.includes('--port');
+  const portFlag = stripValueFlag('--port');
+  let studioPort: number | undefined;
+  if (hadPortFlag) {
+    const parsed = portFlag.value !== undefined ? Number(portFlag.value) : NaN;
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      process.stderr.write('pdlc: --port requires a positive integer (e.g. --port 4711)\n');
+      process.exit(1);
+    }
+    studioPort = parsed;
+  }
+
   const { repoRoot, mount } = await resolveMountOrExit(mountArg);
 
   // Headless runs go through the stock mastracode CLI with the pdlc extras
   // passed as config overrides, so `pdlc -p` gets the same harness, mount,
-  // and write confinement as the TUI.
+  // and write confinement as the TUI. Headless never boots the studio.
   if (hasHeadlessFlag(process.argv)) {
     return runMCCli(undefined, buildPdlcCreateOptions({ repoRoot, mount }));
   }
 
   // When stdin is piped (e.g. `cat foo | pdlc`), drain the pipe fully before
-  // starting the TUI.
+  // starting the TUI. Piped input never boots the studio either.
   let pipedInput: string | null = null;
   if (!process.stdin.isTTY) {
     process.stderr.write('Reading piped input...\n');
@@ -385,6 +420,21 @@ async function main() {
       process.stderr.write('No TTY available — falling back to headless mode.\n');
       return runMCCli(pipedInput, buildPdlcCreateOptions({ repoRoot, mount }));
     }
+  }
+
+  // Interactive TTY: boot the CI-prebuilt server+SPA studio by default.
+  // `--tui` always keeps the terminal UI; otherwise fall back to the TUI
+  // (with a one-time warning) only when no prebuilt server is shipped/found —
+  // a dev convenience for the monorepo before `web:build` has ever run.
+  if (!tuiRequested) {
+    const serverDir = resolveServerDir(pkgRoot);
+    if (serverDir) {
+      const exitCode = await runStudio({ repoRoot, mount, serverDir, pkgRoot, noOpen, port: studioPort });
+      process.exit(exitCode);
+    }
+    process.stderr.write(
+      'pdlc: no prebuilt server found (set PDLC_SERVER_DIR, or run `pnpm web:build` in mastracode/web for local dev) — falling back to the TUI.\n',
+    );
   }
 
   return tuiMain(repoRoot, mount, pipedInput);

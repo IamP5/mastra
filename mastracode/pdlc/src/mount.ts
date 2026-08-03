@@ -112,6 +112,44 @@ export function stripMountFlag(): string | undefined {
   return hasValue ? next : undefined;
 }
 
+/**
+ * Strips a bare boolean flag (e.g. `--tui`, `--no-open`) out of `process.argv`
+ * in place — same rationale as {@link stripMountFlag}: the SDK's headless
+ * parser is `strict:false`, so a stray flag would otherwise become a
+ * positional headless prompt. Returns whether the flag was present.
+ */
+export function stripBooleanFlag(name: string): boolean {
+  const idx = process.argv.indexOf(name);
+  if (idx === -1) return false;
+  process.argv.splice(idx, 1);
+  return true;
+}
+
+export interface StripValueFlagResult {
+  present: boolean;
+  /** The flag's value, or `undefined` when the flag was given with no usable value. */
+  value?: string;
+}
+
+/**
+ * Strips a `<name> <value>` flag (e.g. `--port 4711`) out of `process.argv` in
+ * place, mirroring {@link stripMountFlag}'s "fail-fast on missing value"
+ * shape: the following argv element is only consumed as the value when it is
+ * defined and does not start with `-`; otherwise only the bare flag is
+ * spliced out (the following flag, if any, is left for the SDK's own parser)
+ * and `value` comes back `undefined` so the caller can fail fast with a clear
+ * error instead of silently swallowing the next flag.
+ */
+export function stripValueFlag(name: string): StripValueFlagResult {
+  const idx = process.argv.indexOf(name);
+  if (idx === -1) return { present: false };
+  const next = process.argv[idx + 1];
+  const hasValue = next !== undefined && !next.startsWith('-');
+  const removeCount = hasValue ? 2 : 1;
+  process.argv.splice(idx, removeCount);
+  return { present: true, value: hasValue ? next : undefined };
+}
+
 export interface SelectMountArgs {
   repoRoot: string;
   bundles: Mount[];

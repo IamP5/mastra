@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { addProduct, scaffoldValueStream } from '../src/bootstrap/scaffold.js';
-import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from '../src/mount.js';
+import { findRepoRoot, resolveMounts, selectMount, stripBooleanFlag, stripMountFlag, stripValueFlag } from '../src/mount.js';
 
 const fixedOpts = {
   author: { name: 'PM Test', email: 'pm@example.com' },
@@ -209,6 +209,68 @@ describe('stripMountFlag', () => {
     process.argv = ['node', 'pdlc', '--mount'];
     const value = stripMountFlag();
     expect(value).toBeUndefined();
+    expect(process.argv).toEqual(['node', 'pdlc']);
+  });
+});
+
+describe('stripBooleanFlag', () => {
+  let originalArgv: string[];
+
+  beforeEach(() => {
+    originalArgv = process.argv;
+  });
+
+  afterEach(() => {
+    process.argv = originalArgv;
+  });
+
+  it('returns false and leaves argv untouched when the flag is absent', () => {
+    process.argv = ['node', 'pdlc', '-p', 'hello'];
+    const before = [...process.argv];
+    expect(stripBooleanFlag('--tui')).toBe(false);
+    expect(process.argv).toEqual(before);
+  });
+
+  it('returns true and splices the flag out when present', () => {
+    process.argv = ['node', 'pdlc', '--tui', '-p', 'hello'];
+    expect(stripBooleanFlag('--tui')).toBe(true);
+    expect(process.argv).toEqual(['node', 'pdlc', '-p', 'hello']);
+  });
+});
+
+describe('stripValueFlag', () => {
+  let originalArgv: string[];
+
+  beforeEach(() => {
+    originalArgv = process.argv;
+  });
+
+  afterEach(() => {
+    process.argv = originalArgv;
+  });
+
+  it('returns not-present and leaves argv untouched when absent', () => {
+    process.argv = ['node', 'pdlc', '-p', 'hello'];
+    const before = [...process.argv];
+    expect(stripValueFlag('--port')).toEqual({ present: false });
+    expect(process.argv).toEqual(before);
+  });
+
+  it('returns the value and splices both elements out for a normal value', () => {
+    process.argv = ['node', 'pdlc', '--port', '4711', '-p', 'hello'];
+    expect(stripValueFlag('--port')).toEqual({ present: true, value: '4711' });
+    expect(process.argv).toEqual(['node', 'pdlc', '-p', 'hello']);
+  });
+
+  it('returns undefined value and splices only the bare flag when followed by another flag', () => {
+    process.argv = ['node', 'pdlc', '--port', '--tui'];
+    expect(stripValueFlag('--port')).toEqual({ present: true, value: undefined });
+    expect(process.argv).toEqual(['node', 'pdlc', '--tui']);
+  });
+
+  it('returns undefined value and splices only the bare flag when it is the last argument', () => {
+    process.argv = ['node', 'pdlc', '--port'];
+    expect(stripValueFlag('--port')).toEqual({ present: true, value: undefined });
     expect(process.argv).toEqual(['node', 'pdlc']);
   });
 });
