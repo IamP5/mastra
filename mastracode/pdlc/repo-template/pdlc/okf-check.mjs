@@ -1252,7 +1252,26 @@ function main() {
   process.exit(hasError ? 1 : 0);
 }
 
-const invokedDirectly = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+// The bare `import.meta.url === file://${argv[1]}` check (this file's
+// original self-invocation guard) misfires once this module is bundled
+// alongside another entry point: bundlers that inline modules into a single
+// output chunk (e.g. esbuild, which `mastra build`/@mastra/deployer uses for
+// the web entry) rewrite every inlined module's `import.meta.url` to the
+// OUTPUT chunk's own URL — so when the web server is booted directly via
+// `node index.mjs` (ticket 17's actual boot path: the CI-prebuilt server),
+// `import.meta.url` and `argv[1]` both resolve to `index.mjs`, satisfying the
+// bare check even though this module is only ever reached here as a library
+// import (`mount.ts`'s `resolveMounts` fallback), never as the real entry.
+// The `main()` call that followed then ran `okf-check`'s CLI against
+// `process.cwd()` and crashed server boot on a missing `.pdlc/schema/types.yaml`.
+// Requiring the URL to literally end in this file's own name closes that gap:
+// it stays true for genuine standalone invocation (`node .../okf-check.mjs`,
+// exercised by `test/okf-check.test.ts`'s `execFileSync` calls and by
+// `mastracode/pdlc`'s own tsup build, which marks this module `external` so
+// it is never inlined there either) and false once inlined into another
+// bundle's differently-named output file.
+const invokedDirectly =
+  process.argv[1] && import.meta.url === `file://${process.argv[1]}` && import.meta.url.endsWith('/okf-check.mjs');
 if (invokedDirectly) {
   main();
 }
