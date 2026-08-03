@@ -1,0 +1,77 @@
+// subagents.test.ts — ticket 08's seam: `buildPdlcSubagents()` must exist
+// and be wired into `buildPdlcCreateOptions` for the `subagent` tool to be
+// created at all (core only builds it when `config.subagents?.length`).
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+import { buildPdlcCreateOptions } from '../src/create-options.js';
+import { buildPdlcSubagents } from '../src/subagents.js';
+import { buildKbTools } from '../src/tools/kb-tools.js';
+
+function instructionsOf(id: string): string {
+  const subagents = buildPdlcSubagents();
+  const def = subagents.find(s => s.id === id);
+  if (!def) throw new Error(`no subagent definition for "${id}"`);
+  if (typeof def.instructions !== 'string') throw new Error(`expected string instructions for "${id}"`);
+  return def.instructions;
+}
+
+describe('buildPdlcSubagents', () => {
+  it('defines exactly pm-research and pm-benchmark, non-forked', () => {
+    const subagents = buildPdlcSubagents();
+    expect(subagents.map(s => s.id).sort()).toEqual(['pm-benchmark', 'pm-research']);
+    for (const def of subagents) {
+      expect(def.forked).not.toBe(true);
+    }
+  });
+
+  it('pm-research instructions carry the skill sentinel, the protocol sentinel, and the intent rule', () => {
+    const instructions = instructionsOf('pm-research');
+    expect(instructions).toContain('Primary sources outrank commentary');
+    expect(instructions).toContain('The commit is the transaction');
+    expect(instructions).toMatch(/always pass `?intent`?/i);
+    expect(instructions).toContain('resolve:Question:');
+  });
+
+  it('pm-benchmark instructions carry the skill sentinel, the protocol sentinel, and the intent rule', () => {
+    const instructions = instructionsOf('pm-benchmark');
+    expect(instructions).toContain('The git diff between runs IS the deliverable');
+    expect(instructions).toContain('The commit is the transaction');
+    expect(instructions).toMatch(/always pass `?intent`?/i);
+    expect(instructions).toContain('run:Benchmark:');
+  });
+
+  it('allowedControllerTools resolve against real kb tool ids (not just string membership)', () => {
+    const subagents = buildPdlcSubagents();
+    const realToolIds = Object.keys(buildKbTools({ repoRoot: '/fixtures/payments', mount: '/fixtures/payments' }));
+    for (const def of subagents) {
+      expect(def.allowedControllerTools ?? []).toEqual(expect.arrayContaining(['kb_status', 'kb_commit']));
+      for (const kbId of realToolIds) {
+        expect(def.allowedControllerTools ?? []).toContain(kbId);
+      }
+    }
+  });
+
+  it('includes web_search/web_extract alongside the kb tools', () => {
+    const subagents = buildPdlcSubagents();
+    for (const def of subagents) {
+      expect(def.allowedControllerTools).toEqual(expect.arrayContaining(['web_search', 'web_extract']));
+    }
+  });
+
+  it('caps at 100 steps and does not pin a model (falls back to the current mode)', () => {
+    const subagents = buildPdlcSubagents();
+    for (const def of subagents) {
+      expect(def.maxSteps).toBe(100);
+      expect(def.defaultModelId).toBeUndefined();
+    }
+  });
+});
+
+describe('buildPdlcCreateOptions wires subagents in', () => {
+  it('result has subagents.length === 2', () => {
+    const repoRoot = path.resolve('/fixtures/payments');
+    const options = buildPdlcCreateOptions({ repoRoot, mount: repoRoot });
+    expect(options.subagents).toHaveLength(2);
+  });
+});

@@ -9,6 +9,7 @@
  */
 import { buildPdlcHarnessConfig, PDLC_CONFIG_DIR } from './config.js';
 import { PdlcDirtyTreeProcessor } from './processors/dirty-tree.js';
+import { buildPdlcSubagents } from './subagents.js';
 import { buildKbTools } from './tools/kb-tools.js';
 
 export interface BuildPdlcCreateOptionsArgs {
@@ -34,6 +35,7 @@ export function buildPdlcCreateOptions({ repoRoot, mount }: BuildPdlcCreateOptio
     extraInstructions: harness.extraInstructions,
     extraTools: buildKbTools({ repoRoot, mount }),
     extraInputProcessors: [new PdlcDirtyTreeProcessor(repoRoot)],
+    subagents: buildPdlcSubagents(),
     initialState: {
       projectPath: mount,
       readOnlyPaths: mount === repoRoot ? [] : [repoRoot],

@@ -19,3 +19,7 @@ Prefer working inside a product bundle when a question belongs to one product �
 ## Saving your work
 
 `kb_status` is always step 1 — call it before you start making changes, so you know whether a prior transition was left unsaved. Every transition ends with `kb_commit`: it is the only way changes are saved, it checks conformance for you, and it derives the save message automatically — you never write one by hand, and raw `git` commands are disabled. If `kb_status` or `kb_commit` reports that two things changed at once, tell it which one to save first. If you and someone else both edited the same document (a "Decisions so far" section, most often), keep both edits rather than picking one — add your addition below theirs and let `kb_commit` save the combined result.
+
+## AFK questions
+
+At session open, fire every unblocked `research` and `benchmark` frontier ticket via the `subagent` tool, in one parallel block. Non-forked subagents see no parent conversation, so each task must be self-contained: name the ticket's path repo-relative and let the subagent's own skill take it from there. They land their own work through `kb_commit` — you do not need to save on their behalf, only report back what they found.
