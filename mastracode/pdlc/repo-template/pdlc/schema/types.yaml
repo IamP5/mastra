@@ -1,0 +1,130 @@
+# pdlc-studio OKF type registry — the single machine-readable source of truth.
+#
+# Read by every checker/skill/UI via the dependency-free YAML-subset parser in
+# okf-check.mjs (js-yaml is deliberately not a dependency — see that file's
+# header). Changing an enum or required field is a schema_version bump plus a
+# migration plus a pdlc_schema bump in every bundle root, one commit — never a
+# silent edit.
+#
+# min_app is written only by migrations (never by hand): the lowest app
+# version that understands this schema_version.
+
+schema_version: 1
+min_app: "0.1.0"
+
+commit_grammar:
+  verbs: [add, resolve, drop, run, push, update, recover, migrate, bootstrap]
+  reserved:
+    - "pdlc(stream): migrate schema <a> -> <b>"
+    - "pdlc(stream): update tooling okf-check <ver>"
+
+types:
+  ValueStream:
+    dirs: ["."]
+    bundle: stream
+    required: [title, description]
+
+  Product:
+    dirs: ["."]
+    bundle: product
+    required: [title, description, status, code_repos]
+    status: [incubating, active, sunsetting, retired]
+
+  Outcome:
+    dirs: ["outcomes"]
+    bundle: any
+    required: [title, description, metric, target, status]
+    status: [active, achieved, retired]
+    links: { parent: [Outcome] }
+    cross_bundle: [parent]
+
+  Opportunity:
+    dirs: ["opportunities"]
+    bundle: any
+    required: [title, description, status, parent]
+    status: [identified, exploring, targeted, addressed, dismissed]
+    links: { parent: [Outcome, Opportunity], evidence: [Evidence] }
+
+  Discovery:
+    dirs: ["discoveries/*"]
+    entry_file: "discovery.md"
+    bundle: any
+    required: [title, description, status, opportunity]
+    status: [charting, active, resolved, parked, abandoned]
+    links: { opportunity: [Opportunity], resolved_into: [Spec] }
+
+  Question:
+    dirs: ["discoveries/*/questions"]
+    bundle: any
+    indexed: false
+    required: [title, description, question_type, status]
+    question_type: [grilling, research, benchmark, prototype, experiment, task]
+    status: [open, resolved, dropped]
+
+  Solution:
+    dirs: ["discoveries/*/solutions"]
+    bundle: any
+    indexed: false
+    required: [title, description, status]
+    status: [candidate, testing, promoted, killed]
+
+  Assumption:
+    dirs: ["discoveries/*/assumptions"]
+    bundle: any
+    indexed: false
+    required: [title, description, category, importance, evidence_strength, status]
+    category: [desirability, usability, feasibility, viability, ethical]
+    importance: [high, medium, low]
+    evidence_strength: [strong, weak, none]
+    status: [untested, testing, supported, refuted]
+    links: { solution: [Solution] }
+
+  Experiment:
+    dirs: ["discoveries/*/experiments"]
+    bundle: any
+    indexed: false
+    required: [title, description, method, status]
+    method: [interview, prototype-test, survey, data-analysis, fake-door, concierge]
+    status: [planned, running, concluded]
+    links: { assumptions: [Assumption] }
+
+  Research:
+    dirs: ["research"]
+    bundle: any
+    required: [title, description, date]
+    immutable: true
+
+  Interview:
+    dirs: ["interviews"]
+    bundle: product
+    required: [title, description, date, participant]
+    immutable: true
+
+  Evidence:
+    dirs: ["evidence"]
+    bundle: any
+    required: [title, description, source, source_ref, strength]
+    source: [interview, research, benchmark, experiment, analytics, support, sales]
+    strength: [anecdotal, emerging, validated]
+    links: { source_ref: [Interview, Research, Benchmark, Experiment] }
+
+  Benchmark:
+    dirs: ["benchmarks"]
+    bundle: any
+    required: [title, description, competitor_url, cadence, last_run]
+    cadence: [ad-hoc, weekly, monthly, quarterly]
+
+  Spec:
+    dirs: ["specs"]
+    bundle: product
+    cross_bundle: [discovery, opportunity]
+    required: [title, description, status, discovery, opportunity, solution]
+    status: [draft, grilled, ready, handed-off, superseded]
+    links: { discovery: [Discovery], opportunity: [Opportunity], solution: [Solution] }
+
+  BacklogItem:
+    dirs: ["backlog"]
+    bundle: product
+    required: [title, description, status, spec]
+    status: [draft, ready, pushed, dropped]
+    links: { spec: [Spec] }

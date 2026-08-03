@@ -1,0 +1,20 @@
+{
+  "name": "pdlc-studio",
+  "version": "0.1.0",
+  "description": "pdlc-studio: OKF schema registry, checker, and repo template for value-stream repos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest"
+  },
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

@@ -1,0 +1,807 @@
+#!/usr/bin/env node
+// okf-check.mjs — the pdlc-studio OKF conformance checker.
+//
+// This file is the single source of truth: it is copied verbatim into every
+// value-stream repo's `.pdlc/` directory at bootstrap and IS what a repo runs
+// (no app installation required). There is deliberately no second copy of
+// this logic anywhere in the pdlc-studio package — see the ticket brief's
+// "two-copies drift" risk note.
+//
+// Zero runtime dependencies: only node:fs, node:path, node:child_process.
+// A minimal YAML-subset parser and a frontmatter parser are embedded below
+// so `.pdlc/schema/types.yaml` never needs js-yaml/gray-matter.
+//
+// CLI usage (run from the repo root):
+//   node .pdlc/okf-check.mjs [--scope <mount-rel-path>]
+//
+// Output: one line per finding —
+//   okf-check: L<n> <error|warning> <path> — <msg>
+// Exit code: 1 iff any finding is severity "error"; warnings alone exit 0.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+export const CHECKER_VERSION = '0.1.0';
+
+// ---------------------------------------------------------------------------
+// YAML subset parser
+//
+// Supports exactly what types.yaml (and frontmatter) needs: 2-space indented
+// block maps, block lists ("- item"), inline lists ("[a, b]"), inline maps
+// ("{ a: b, c: [d, e] }"), quoted/bare scalars, booleans, and integers. No
+// anchors, no multi-line scalars, no flow-in-flow edge cases beyond one level
+// of nesting deep enough for the registry shape.
+// ---------------------------------------------------------------------------
+
+function tokenizeYamlLines(text) {
+  return text
+    .split('\n')
+    .map((raw) => ({ raw, indent: raw.length - raw.trimStart().length, content: raw.trim() }))
+    .filter((l) => l.content !== '' && !l.content.startsWith('#'));
+}
+
+function splitTopLevel(str, sep) {
+  const parts = [];
+  let depth = 0;
+  let inQuote = null;
+  let current = '';
+  for (const ch of str) {
+    if (inQuote) {
+      current += ch;
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '[' || ch === '{') {
+      depth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ']' || ch === '}') {
+      depth--;
+      current += ch;
+      continue;
+    }
+    if (ch === sep && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== '' || parts.length > 0) parts.push(current);
+  return parts.map((p) => p.trim()).filter((p) => p !== '');
+}
+
+function parseYamlScalar(raw) {
+  const s = raw.trim();
+  if (s === '') return '';
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === 'null' || s === '~') return null;
+  if (/^-?(0|[1-9]\d*)$/.test(s)) return Number(s);
+  return s;
+}
+
+function parseYamlValue(raw) {
+  const s = raw.trim();
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1);
+    return splitTopLevel(inner, ',').map(parseYamlValue);
+  }
+  if (s.startsWith('{') && s.endsWith('}')) {
+    const inner = s.slice(1, -1);
+    const obj = {};
+    for (const part of splitTopLevel(inner, ',')) {
+      const idx = part.indexOf(':');
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      obj[key] = parseYamlValue(val);
+    }
+    return obj;
+  }
+  return parseYamlScalar(s);
+}
+
+const YAML_KEY_RE = /^([A-Za-z0-9_.-]+):\s?(.*)$/;
+
+function parseYamlBlock(lines, startIndex, indent) {
+  const first = lines[startIndex];
+  if (first.content.startsWith('- ') || first.content === '-') {
+    const arr = [];
+    let i = startIndex;
+    while (i < lines.length && lines[i].indent === indent && (lines[i].content.startsWith('- ') || lines[i].content === '-')) {
+      const rest = lines[i].content === '-' ? '' : lines[i].content.slice(2);
+      arr.push(parseYamlValue(rest));
+      i++;
+    }
+    return [arr, i];
+  }
+
+  const obj = {};
+  let i = startIndex;
+  while (i < lines.length && lines[i].indent === indent) {
+    const line = lines[i];
+    const m = line.content.match(YAML_KEY_RE);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const key = m[1];
+    const rawVal = m[2].trim();
+    if (rawVal === '') {
+      const next = lines[i + 1];
+      if (next && next.indent > indent) {
+        const [val, nextI] = parseYamlBlock(lines, i + 1, next.indent);
+        obj[key] = val;
+        i = nextI;
+      } else {
+        obj[key] = null;
+        i++;
+      }
+    } else {
+      obj[key] = parseYamlValue(rawVal);
+      i++;
+    }
+  }
+  return [obj, i];
+}
+
+/** Parse the dependency-free YAML subset used by types.yaml and frontmatter. */
+export function parseYamlSubset(text) {
+  const lines = tokenizeYamlLines(text);
+  if (lines.length === 0) return {};
+  const [value] = parseYamlBlock(lines, 0, lines[0].indent);
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Frontmatter parser
+// ---------------------------------------------------------------------------
+
+/** Split a markdown doc into { frontmatter, body }. frontmatter is null when absent. */
+export function parseFrontmatter(text) {
+  const lines = text.split('\n');
+  if (!lines[0] || lines[0].trim() !== '---') {
+    return { frontmatter: null, body: text };
+  }
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return { frontmatter: null, body: text };
+  const fmText = lines.slice(1, end).join('\n');
+  const body = lines.slice(end + 1).join('\n');
+  const frontmatter = parseYamlSubset(fmText);
+  return { frontmatter, body };
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem helpers
+// ---------------------------------------------------------------------------
+
+const EXCLUDED_DIRS = new Set(['.git', '.pdlc', 'node_modules']);
+
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
+
+function isPathInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** Every bundle root is a directory whose index.md declares okf_version. Returns absolute dir paths. */
+export function discoverBundles(root) {
+  const bundles = [];
+  function walk(dir) {
+    const indexPath = path.join(dir, 'index.md');
+    if (fs.existsSync(indexPath)) {
+      const { frontmatter } = parseFrontmatter(fs.readFileSync(indexPath, 'utf8'));
+      if (frontmatter && frontmatter.okf_version) bundles.push(dir);
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || EXCLUDED_DIRS.has(entry.name)) continue;
+      walk(path.join(dir, entry.name));
+    }
+  }
+  walk(root);
+  return bundles;
+}
+
+/** The nearest ancestor bundle (longest-prefix match) containing absFilePath. */
+export function homeBundleOf(absFilePath, bundles) {
+  const fileDir = path.dirname(absFilePath);
+  let best = null;
+  for (const b of bundles) {
+    if (fileDir === b || isPathInside(fileDir, b)) {
+      if (!best || b.length > best.length) best = b;
+    }
+  }
+  return best;
+}
+
+function listMarkdownFiles(root) {
+  const results = [];
+  function walk(dir) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (EXCLUDED_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && entry.name.endsWith('.md')) results.push(full);
+    }
+  }
+  walk(root);
+  return results;
+}
+
+function isStrictAncestorDir(a, b) {
+  return a !== b && isPathInside(b, a);
+}
+
+function matchDirPattern(pattern, dirPath) {
+  const p = pattern.split('/');
+  const d = dirPath.split('/');
+  if (p.length !== d.length) return false;
+  return p.every((seg, i) => seg === '*' || seg === d[i]);
+}
+
+function relDisplay(root, absPath) {
+  return toPosix(path.relative(root, absPath));
+}
+
+function finding(layer, severity, root, absPath, msg) {
+  return { layer, severity, path: relDisplay(root, absPath), msg };
+}
+
+function buildDoc(root, absPath, bundles) {
+  const raw = fs.readFileSync(absPath, 'utf8');
+  const { frontmatter, body } = parseFrontmatter(raw);
+  const home = homeBundleOf(absPath, bundles);
+  return {
+    absPath,
+    frontmatter,
+    body: body ?? '',
+    home,
+    isIndex: path.basename(absPath) === 'index.md',
+  };
+}
+
+function extractSection(body, heading) {
+  const lines = body.split('\n');
+  const startIdx = lines.findIndex((l) => l.trim() === heading);
+  if (startIdx === -1) return null;
+  const rest = lines.slice(startIdx + 1);
+  const endOffset = rest.findIndex((l) => /^##\s/.test(l.trim()));
+  const sectionLines = endOffset === -1 ? rest : rest.slice(0, endOffset);
+  return sectionLines.join('\n').trim();
+}
+
+function extractLinks(body) {
+  const re = /\[[^\]]*\]\(([^)]+)\)/g;
+  const links = [];
+  let m;
+  while ((m = re.exec(body))) links.push(m[1]);
+  return links;
+}
+
+// ---------------------------------------------------------------------------
+// Git helpers (used only for the L2 immutability warning)
+// ---------------------------------------------------------------------------
+
+function isGitRepoWithCommits(root) {
+  try {
+    execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function fileHasMultipleCommits(root, absPath) {
+  try {
+    const relPath = path.relative(root, absPath);
+    const out = execFileSync('git', ['log', '--follow', '--format=%H', '--', relPath], {
+      cwd: root,
+      stdio: 'pipe',
+    })
+      .toString()
+      .trim();
+    if (out === '') return false;
+    return out.split('\n').length > 1;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// L0 — base OKF
+// ---------------------------------------------------------------------------
+
+export function checkL0(root, docs, inScope) {
+  const findings = [];
+  for (const doc of docs) {
+    if (!inScope(doc)) continue;
+    const base = path.basename(doc.absPath);
+    if (base === 'log.md') {
+      findings.push(finding(0, 'error', root, doc.absPath, 'log.md is banned — lifecycle lives in git history'));
+      continue;
+    }
+    if (doc.isIndex) {
+      if (doc.frontmatter && !('okf_version' in doc.frontmatter)) {
+        findings.push(
+          finding(0, 'error', root, doc.absPath, 'index.md has frontmatter but does not declare okf_version (only bundle roots may carry frontmatter)'),
+        );
+      }
+      continue;
+    }
+    if (!doc.frontmatter || doc.frontmatter.type === undefined || String(doc.frontmatter.type).trim() === '') {
+      findings.push(finding(0, 'error', root, doc.absPath, 'missing frontmatter or empty type'));
+    }
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// L1 — registry membership, dirs/filename conventions, bundle field
+// ---------------------------------------------------------------------------
+
+const DISCOVERY_SUBDIR_RE = /^discoveries\/[^/]+\/(questions|solutions|assumptions|experiments)$/;
+const DATE_SLUG_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9]+(-[a-z0-9]+)*\.md$/;
+const NN_SLUG_RE = /^\d{2}-[a-z0-9]+(-[a-z0-9]+)*\.md$/;
+const KEBAB_RE = /^[a-z0-9]+(-[a-z0-9]+)*\.md$/;
+
+export function checkL1(root, docs, registry, bundles, inScope) {
+  const findings = [];
+  const types = registry.types || {};
+
+  for (const doc of docs) {
+    if (doc.isIndex || path.basename(doc.absPath) === 'log.md') continue;
+    if (!inScope(doc)) continue;
+    if (!doc.frontmatter || !doc.frontmatter.type) continue; // L0 already flags this
+    const type = doc.frontmatter.type;
+    const typeDef = types[type];
+    if (!typeDef) {
+      findings.push(finding(1, 'error', root, doc.absPath, `unregistered type "${type}" — add it to .pdlc/schema/types.yaml first`));
+      continue;
+    }
+    if (!doc.home) {
+      findings.push(finding(1, 'error', root, doc.absPath, 'file is not inside any bundle (no ancestor index.md declares okf_version)'));
+      continue;
+    }
+
+    const relToHome = toPosix(path.relative(doc.home, doc.absPath));
+    const fileDir = path.posix.dirname(relToHome);
+    const fileName = path.posix.basename(relToHome);
+    const dirs = typeDef.dirs || [];
+    const dirsOk = dirs.some((pattern) => {
+      if (typeDef.entry_file) {
+        return matchDirPattern(pattern, fileDir) && fileName === typeDef.entry_file;
+      }
+      return matchDirPattern(pattern, fileDir);
+    });
+    if (!dirsOk) {
+      findings.push(
+        finding(1, 'error', root, doc.absPath, `type ${type} is not allowed at "${relToHome}" (registry dirs: ${dirs.join(', ')})`),
+      );
+    }
+
+    if (DISCOVERY_SUBDIR_RE.test(fileDir)) {
+      if (!NN_SLUG_RE.test(fileName)) {
+        findings.push(finding(1, 'error', root, doc.absPath, `expected NN-slug.md naming inside a discovery subdirectory, got "${fileName}"`));
+      }
+    } else if (fileDir === 'research' || fileDir === 'interviews') {
+      if (!DATE_SLUG_RE.test(fileName)) {
+        findings.push(finding(1, 'error', root, doc.absPath, `expected YYYY-MM-DD-slug.md naming, got "${fileName}"`));
+      }
+    } else if (fileDir !== '.') {
+      if (!KEBAB_RE.test(fileName)) {
+        findings.push(finding(1, 'error', root, doc.absPath, `expected kebab-case filename, got "${fileName}"`));
+      }
+    }
+
+    const kind = doc.home === root ? 'stream' : 'product';
+    if (typeDef.bundle && typeDef.bundle !== 'any' && typeDef.bundle !== kind) {
+      findings.push(finding(1, 'error', root, doc.absPath, `type ${type} is bundle: ${typeDef.bundle} but this doc lives in a ${kind} bundle`));
+    }
+  }
+
+  // "stream" forbidden as a product directory name
+  const productsDir = path.join(root, 'products');
+  if (fs.existsSync(productsDir)) {
+    for (const entry of fs.readdirSync(productsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name === 'stream') {
+        findings.push(finding(1, 'error', root, path.join(productsDir, 'stream'), '"stream" is a reserved word and may not be used as a product directory name'));
+      }
+    }
+  }
+
+  // root bundle never contains specs/ or backlog/
+  for (const reservedRootDir of ['specs', 'backlog']) {
+    const p = path.join(root, reservedRootDir);
+    if (fs.existsSync(p)) {
+      findings.push(finding(1, 'error', root, p, `the root (stream) bundle may never contain "${reservedRootDir}/" — GPMs do not own backlogs`));
+    }
+  }
+
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// L2 — required fields, closed enums, conditionals, immutability
+// ---------------------------------------------------------------------------
+
+const ENUM_FIELDS = {
+  status: 'status',
+  category: 'category',
+  importance: 'importance',
+  evidence_strength: 'evidence_strength',
+  method: 'method',
+  source: 'source',
+  cadence: 'cadence',
+  question_type: 'question_type',
+};
+
+function isEmptyValue(v) {
+  return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+}
+
+export function checkL2(root, docs, registry, bundles, inScope) {
+  const findings = [];
+  const types = registry.types || {};
+  const byType = new Map();
+  for (const doc of docs) {
+    if (!doc.frontmatter || !doc.frontmatter.type) continue;
+    const list = byType.get(doc.frontmatter.type) || [];
+    list.push(doc);
+    byType.set(doc.frontmatter.type, list);
+  }
+
+  const gitOk = isGitRepoWithCommits(root);
+
+  for (const doc of docs) {
+    if (doc.isIndex || path.basename(doc.absPath) === 'log.md') continue;
+    if (!inScope(doc)) continue;
+    if (!doc.frontmatter || !doc.frontmatter.type) continue;
+    const type = doc.frontmatter.type;
+    const typeDef = types[type];
+    if (!typeDef) continue; // L1 already flags unregistered types
+    const fm = doc.frontmatter;
+
+    for (const field of typeDef.required || []) {
+      if (!(field in fm)) {
+        findings.push(finding(2, 'error', root, doc.absPath, `missing required field "${field}"`));
+      }
+    }
+    if (!('title' in fm) || String(fm.title || '').trim() === '') {
+      findings.push(finding(2, 'error', root, doc.absPath, 'missing required field "title"'));
+    }
+    if (!('description' in fm) || String(fm.description || '').trim() === '') {
+      findings.push(finding(2, 'error', root, doc.absPath, 'missing required field "description"'));
+    }
+
+    for (const enumField of Object.keys(ENUM_FIELDS)) {
+      if (typeDef[enumField] && fm[enumField] !== undefined && fm[enumField] !== '') {
+        if (!typeDef[enumField].includes(fm[enumField])) {
+          findings.push(
+            finding(2, 'error', root, doc.absPath, `"${enumField}: ${fm[enumField]}" is not in the closed set [${typeDef[enumField].join(', ')}]`),
+          );
+        }
+      }
+    }
+
+    // --- conditionals ---
+    if (type === 'Experiment' && fm.status === 'concluded') {
+      if (isEmptyValue(fm.result)) findings.push(finding(2, 'error', root, doc.absPath, 'concluded Experiment requires "result"'));
+      if (isEmptyValue(fm.run_at)) findings.push(finding(2, 'error', root, doc.absPath, 'concluded Experiment requires "run_at"'));
+    }
+
+    if (type === 'Discovery') {
+      if (fm.status === 'resolved') {
+        if (isEmptyValue(fm.outcome)) {
+          findings.push(finding(2, 'error', root, doc.absPath, 'resolved Discovery requires "outcome"'));
+        } else {
+          if (fm.outcome === 'promoted' && isEmptyValue(fm.resolved_into)) {
+            findings.push(finding(2, 'error', root, doc.absPath, 'outcome: promoted requires a non-empty "resolved_into"'));
+          }
+          if (fm.outcome === 'pivoted' && isEmptyValue(fm.superseded_by)) {
+            findings.push(finding(2, 'error', root, doc.absPath, 'outcome: pivoted requires "superseded_by"'));
+          }
+        }
+        const discoveryDir = path.dirname(doc.absPath);
+        const questionsDir = path.join(discoveryDir, 'questions');
+        if (fs.existsSync(questionsDir)) {
+          const openQuestions = fs
+            .readdirSync(questionsDir)
+            .filter((f) => f.endsWith('.md'))
+            .filter((f) => {
+              const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(questionsDir, f), 'utf8'));
+              return frontmatter && frontmatter.status === 'open';
+            });
+          if (openQuestions.length > 0) {
+            findings.push(finding(2, 'error', root, doc.absPath, `resolved Discovery has ${openQuestions.length} open question(s): ${openQuestions.join(', ')}`));
+          }
+        }
+        const notYetSpecified = extractSection(doc.body, '## Not yet specified');
+        if (notYetSpecified && notYetSpecified.trim() !== '') {
+          findings.push(finding(2, 'error', root, doc.absPath, 'resolved Discovery must have an empty "## Not yet specified" section'));
+        }
+      }
+      if (fm.status === 'charting' && !isEmptyValue(fm.resolved_into)) {
+        findings.push(finding(2, 'error', root, doc.absPath, 'a charting Discovery must have an empty "resolved_into"'));
+      }
+    }
+
+    if (type === 'BacklogItem' && fm.status === 'pushed') {
+      if (isEmptyValue(fm.tracker_url)) {
+        findings.push(finding(2, 'error', root, doc.absPath, 'pushed BacklogItem requires "tracker_url"'));
+      }
+    }
+
+    if (type === 'Solution' && fm.status === 'promoted') {
+      const specs = byType.get('Spec') || [];
+      const linkedBy = specs.some((spec) => {
+        if (!spec.frontmatter || isEmptyValue(spec.frontmatter.solution)) return false;
+        const resolved = path.resolve(path.dirname(spec.absPath), spec.frontmatter.solution);
+        return resolved === doc.absPath;
+      });
+      if (!linkedBy) {
+        findings.push(finding(2, 'error', root, doc.absPath, 'promoted Solution requires some Spec to link it via "solution"'));
+      }
+    }
+
+    // --- blocked_by NN siblings resolve ---
+    if (!isEmptyValue(fm.blocked_by)) {
+      const dir = path.dirname(doc.absPath);
+      const siblings = fs.readdirSync(dir).filter((f) => f.endsWith('.md'));
+      for (const nn of fm.blocked_by) {
+        const nnStr = String(nn);
+        const matches = siblings.filter((f) => f.startsWith(`${nnStr}-`));
+        if (matches.length === 0) {
+          findings.push(finding(2, 'error', root, doc.absPath, `blocked_by "${nnStr}" does not resolve to a sibling question`));
+        }
+      }
+    }
+
+    // --- immutability (warning only, silently skipped without git history) ---
+    if (typeDef.immutable && gitOk) {
+      if (fileHasMultipleCommits(root, doc.absPath)) {
+        findings.push(finding(2, 'warning', root, doc.absPath, `${type} is immutable but has been modified since its creating commit`));
+      }
+    }
+  }
+
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// L3 — index, link, and containment integrity
+// ---------------------------------------------------------------------------
+
+function docIndexDir(doc, typeDef) {
+  if (typeDef.entry_file) return path.dirname(path.dirname(doc.absPath));
+  return path.dirname(doc.absPath);
+}
+
+function indexResolvesTo(indexAbsPath, targetAbsPath) {
+  if (!fs.existsSync(indexAbsPath)) return { exists: false, count: 0 };
+  const raw = fs.readFileSync(indexAbsPath, 'utf8');
+  const { body } = parseFrontmatter(raw);
+  const links = extractLinks(body ?? raw);
+  const indexDir = path.dirname(indexAbsPath);
+  let count = 0;
+  for (const link of links) {
+    const resolved = path.resolve(indexDir, link);
+    if (resolved === targetAbsPath) count++;
+  }
+  return { exists: true, count };
+}
+
+function resolveLinkTarget(doc, value) {
+  if (isEmptyValue(value)) return null;
+  return path.resolve(path.dirname(doc.absPath), String(value));
+}
+
+export function checkL3(root, docs, registry, bundles, scope, inScope) {
+  const findings = [];
+  const types = registry.types || {};
+  const byAbsPath = new Map(docs.map((d) => [d.absPath, d]));
+  const scopeAbs = scope ? path.resolve(root, scope) : null;
+
+  // --- index integrity: every doc in an indexed dir has exactly one resolving bullet ---
+  for (const doc of docs) {
+    if (doc.isIndex || path.basename(doc.absPath) === 'log.md') continue;
+    if (!inScope(doc)) continue;
+    if (!doc.frontmatter || !doc.frontmatter.type) continue;
+    const typeDef = types[doc.frontmatter.type];
+    if (!typeDef) continue;
+    if (typeDef.indexed === false) continue;
+
+    const indexDir = docIndexDir(doc, typeDef);
+    const indexPath = path.join(indexDir, 'index.md');
+    const { exists, count } = indexResolvesTo(indexPath, doc.absPath);
+    if (!exists) {
+      findings.push(finding(3, 'error', root, doc.absPath, `no index.md found at "${relDisplay(root, indexPath)}" for this indexed doc`));
+    } else if (count === 0) {
+      findings.push(finding(3, 'error', root, doc.absPath, `not listed in "${relDisplay(root, indexPath)}"`));
+    } else if (count > 1) {
+      findings.push(finding(3, 'error', root, doc.absPath, `listed ${count} times in "${relDisplay(root, indexPath)}" (expected exactly one)`));
+    }
+  }
+
+  // --- dangling index bullets ---
+  for (const doc of docs) {
+    if (!doc.isIndex) continue;
+    if (!inScope(doc)) continue;
+    const raw = fs.readFileSync(doc.absPath, 'utf8');
+    const { body } = parseFrontmatter(raw);
+    const links = extractLinks(body ?? raw);
+    const indexDir = path.dirname(doc.absPath);
+    for (const link of links) {
+      const resolved = path.resolve(indexDir, link);
+      if (!fs.existsSync(resolved)) {
+        findings.push(finding(3, 'error', root, doc.absPath, `index bullet links to "${link}" which does not exist`));
+      }
+    }
+  }
+
+  // --- link resolution + home-bundle containment + cross_bundle rules ---
+  for (const doc of docs) {
+    if (doc.isIndex || path.basename(doc.absPath) === 'log.md') continue;
+    if (!inScope(doc)) continue;
+    if (!doc.frontmatter || !doc.frontmatter.type) continue;
+    const type = doc.frontmatter.type;
+    const typeDef = types[type];
+    if (!typeDef || !doc.home) continue;
+    const linkFields = typeDef.links || {};
+    const crossBundleFields = new Set(typeDef.cross_bundle || []);
+
+    for (const [field, allowedTypes] of Object.entries(linkFields)) {
+      const rawValue = doc.frontmatter[field];
+      if (isEmptyValue(rawValue)) continue;
+      const values = Array.isArray(rawValue) ? rawValue : [rawValue];
+      for (const value of values) {
+        if (isEmptyValue(value)) continue;
+        const targetAbs = resolveLinkTarget(doc, value);
+        if (!targetAbs) continue;
+        const isCrossBundle = crossBundleFields.has(field);
+        const targetBundle = homeBundleOf(targetAbs, bundles);
+        const targetDoc = byAbsPath.get(targetAbs);
+
+        if (targetBundle === doc.home) {
+          // same bundle: must resolve and match declared type
+          if (!targetDoc) {
+            findings.push(finding(3, 'error', root, doc.absPath, `"${field}" link does not resolve: ${value}`));
+          } else if (!allowedTypes.includes(targetDoc.frontmatter?.type)) {
+            findings.push(
+              finding(3, 'error', root, doc.absPath, `"${field}" must link a doc of type [${allowedTypes.join(', ')}], got ${targetDoc.frontmatter?.type}`),
+            );
+          }
+          continue;
+        }
+
+        const isStrictAncestor = targetBundle && doc.home && isStrictAncestorDir(targetBundle, doc.home);
+        const isStrictDescendant = targetBundle && doc.home && isStrictAncestorDir(doc.home, targetBundle);
+
+        if (isStrictDescendant && doc.home === root) {
+          // Root-bundle docs may legally link downward into product bundles.
+          if (!targetDoc) {
+            findings.push(finding(3, 'error', root, doc.absPath, `"${field}" downward link does not resolve: ${value}`));
+          } else if (!allowedTypes.includes(targetDoc.frontmatter?.type)) {
+            findings.push(
+              finding(3, 'error', root, doc.absPath, `"${field}" must link a doc of type [${allowedTypes.join(', ')}], got ${targetDoc.frontmatter?.type}`),
+            );
+          }
+          continue;
+        }
+
+        if (!isCrossBundle || !isStrictAncestor) {
+          // Non-whitelisted escape, or a lateral/wrong-direction escape via a
+          // cross_bundle field — always a hard failure, at every scope.
+          findings.push(finding(3, 'error', root, doc.absPath, `"${field}" illegally escapes its home bundle: ${value}`));
+          continue;
+        }
+
+        // cross_bundle field targeting a strict-ancestor bundle.
+        if (scopeAbs && !isPathInside(targetBundle, scopeAbs) && targetBundle !== scopeAbs) {
+          findings.push(
+            finding(3, 'warning', root, doc.absPath, `"${field}" cross_bundle link escapes the mount (not verified in scoped run): ${value}`),
+          );
+          continue;
+        }
+
+        // Root-scope (or in-mount) run: must fully resolve to the declared type.
+        if (!targetDoc) {
+          findings.push(finding(3, 'error', root, doc.absPath, `"${field}" cross_bundle link does not resolve: ${value}`));
+        } else if (!allowedTypes.includes(targetDoc.frontmatter?.type)) {
+          findings.push(
+            finding(3, 'error', root, doc.absPath, `"${field}" must link a doc of type [${allowedTypes.join(', ')}] in a strict-ancestor bundle, got ${targetDoc.frontmatter?.type}`),
+          );
+        }
+      }
+    }
+  }
+
+  // --- bundle-root pdlc_schema == schema_version ---
+  for (const b of bundles) {
+    if (scopeAbs && b !== scopeAbs && b !== root) continue;
+    const indexPath = path.join(b, 'index.md');
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(indexPath, 'utf8'));
+    if (frontmatter && frontmatter.pdlc_schema !== registry.schema_version) {
+      findings.push(
+        finding(3, 'error', root, indexPath, `pdlc_schema (${frontmatter.pdlc_schema}) does not match registry schema_version (${registry.schema_version})`),
+      );
+    }
+  }
+
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+export function loadRegistry(root) {
+  const registryPath = path.join(root, '.pdlc', 'schema', 'types.yaml');
+  return parseYamlSubset(fs.readFileSync(registryPath, 'utf8'));
+}
+
+/** Run all four layers over `root`, optionally confined to `scope` (a mount-relative path). */
+export function runCheck(root, scope) {
+  const registry = loadRegistry(root);
+  const bundles = discoverBundles(root);
+  const files = listMarkdownFiles(root);
+  const docs = files.map((f) => buildDoc(root, f, bundles));
+  const scopeAbs = scope ? path.resolve(root, scope) : null;
+  const inScope = (doc) => !scopeAbs || doc.absPath === scopeAbs || isPathInside(doc.absPath, scopeAbs);
+
+  return [
+    ...checkL0(root, docs, inScope),
+    ...checkL1(root, docs, registry, bundles, inScope),
+    ...checkL2(root, docs, registry, bundles, inScope),
+    ...checkL3(root, docs, registry, bundles, scope, inScope),
+  ];
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  let scope;
+  const idx = argv.indexOf('--scope');
+  if (idx !== -1) scope = argv[idx + 1];
+  const root = process.cwd();
+
+  const findings = runCheck(root, scope);
+  for (const f of findings) {
+    console.log(`okf-check: L${f.layer} ${f.severity} ${f.path} — ${f.msg}`);
+  }
+  const hasError = findings.some((f) => f.severity === 'error');
+  process.exit(hasError ? 1 : 0);
+}
+
+const invokedDirectly = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) {
+  main();
+}

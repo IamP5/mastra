@@ -2,6 +2,7 @@ packages:
   - mastracode/sdk
   - mastracode/tui
   - mastracode/t0
+  - mastracode/pdlc
   - docs
   - packages/_vendored/*
   - packages/_internals/*
