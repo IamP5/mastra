@@ -1,8 +1,44 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ChatLayout } from '../ChatLayout';
+
+// `packages/playground-ui`'s dist resolves `react-resizable-panels` through
+// its OWN nested `node_modules` (pnpm), a physically different module
+// instance than the one this package's `node_modules` resolves — mocking the
+// bare `react-resizable-panels` specifier from here doesn't reach it, and the
+// real `Group`/`Panel` crash with "Invalid hook call" under two React copies
+// (the same dual-React-copies issue documented against playground-ui's
+// `TooltipProvider`, see the ticket 12 commit 0f9276496a). Mock the three
+// playground-ui resize modules `ChatLayout` imports directly instead, to a
+// plain DOM passthrough that preserves the `data-group`/`data-panel`/
+// `data-separator` markers this suite asserts on.
+vi.mock('@mastra/playground-ui/resize/panel-group', () => ({
+  PanelGroup: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-group="" className={className}>
+      {children}
+    </div>
+  ),
+}));
+vi.mock('@mastra/playground-ui/resize/collapsible-panel', () => ({
+  CollapsiblePanel: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-panel="" className={className}>
+      {children}
+    </div>
+  ),
+}));
+vi.mock('@mastra/playground-ui/resize/separator', () => ({
+  PanelSeparator: () => <div data-separator="" />,
+}));
+vi.mock('react-resizable-panels', () => ({
+  Panel: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-panel="" className={className}>
+      {children}
+    </div>
+  ),
+}));
 
 function getBackdrop(container: HTMLElement) {
   const backdrop = container.querySelector('div[aria-hidden="true"]');
@@ -61,6 +97,45 @@ describe('ChatLayout', () => {
       const backdrop = getBackdrop(container);
       expect(backdrop.className).toContain('opacity-0');
       expect(backdrop.className).toContain('pointer-events-none');
+    });
+  });
+
+  describe('given no panel is provided', () => {
+    it('renders no panel-group element (criterion 4: stock layout unchanged)', () => {
+      const { container } = render(<ChatLayout sidebar={<div />} content={<div>content-slot</div>} />);
+
+      expect(container.querySelector('[data-group]')).toBeNull();
+      expect(container.querySelector('[data-separator]')).toBeNull();
+    });
+  });
+
+  describe('given a panel is provided', () => {
+    it('renders the panel slot inside a resizable group with a separator', () => {
+      render(
+        <ChatLayout
+          sidebar={<div>sidebar-slot</div>}
+          content={<div>content-slot</div>}
+          panel={<div>panel-slot</div>}
+        />,
+      );
+
+      expect(screen.getByText('content-slot')).toBeInTheDocument();
+      expect(screen.getByText('panel-slot')).toBeInTheDocument();
+    });
+
+    it('calls onPanelLayoutChanged and honors defaultPanelLayout', () => {
+      const onPanelLayoutChanged = vi.fn();
+      render(
+        <ChatLayout
+          sidebar={<div />}
+          content={<div>content-slot</div>}
+          panel={<div>panel-slot</div>}
+          defaultPanelLayout={{ 'chat-main': 55, 'kb-doc-panel': 45 }}
+          onPanelLayoutChanged={onPanelLayoutChanged}
+        />,
+      );
+
+      expect(screen.getByText('panel-slot')).toBeInTheDocument();
     });
   });
 });

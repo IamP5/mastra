@@ -1,6 +1,10 @@
+import { useState } from 'react';
+
 import { useOverlays } from '../../lib/overlays';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout } from '../../ui';
+import { KbSidePanel, useKbPanel } from '../kb';
+import { loadKbPanelLayout, saveKbPanelLayout } from '../kb/kb-panel-storage';
 import { EmptyProjectState, useActiveProjectContext } from '../workspaces';
 import { ChatHeader } from './components/ChatHeader';
 import { ChatMessageList } from './components/ChatMessageList';
@@ -13,6 +17,10 @@ const threadComposerInnerClass = 'mx-auto w-full max-w-[80ch]';
 export function ThreadPage() {
   const overlays = useOverlays();
   const { activeProject } = useActiveProjectContext();
+  const { docPath } = useKbPanel();
+  // Loaded once (useState initializer) — the persisted layout only matters
+  // for the panel's initial size, not for subsequent renders.
+  const [defaultPanelLayout] = useState(loadKbPanelLayout);
 
   return (
     <ChatLayout
@@ -24,6 +32,9 @@ export function ThreadPage() {
         activeProject ? <ThreadPageContent /> : <EmptyProjectState onOpenProjects={() => overlays.open('projects')} />
       }
       footer={activeProject ? <ThreadComposer /> : null}
+      panel={docPath ? <KbSidePanel /> : undefined}
+      defaultPanelLayout={defaultPanelLayout}
+      onPanelLayoutChanged={saveKbPanelLayout}
     />
   );
 }

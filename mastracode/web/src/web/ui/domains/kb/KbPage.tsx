@@ -1,20 +1,22 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Link, useNavigate, useParams } from 'react-router';
 
-import { useKbFile, useKbTree } from '../../../../shared/hooks/use-kb';
+import { useKbTree } from '../../../../shared/hooks/use-kb';
 import type { KbTreeEntry } from '../../../../shared/api/types';
 import { useOverlays } from '../../lib/overlays';
 import { Sidebar } from '../../Sidebar';
-import { ChatLayout, Markdown } from '../../ui';
+import { ChatLayout } from '../../ui';
 import { ChatHeader } from '../chat/components/ChatHeader';
-import { resolveInternalKbLink } from './kb-links';
+import { KbDocView } from './KbDocView';
 
 /**
  * Full-screen KB browser (ticket 12, G1/G2/G9): a tree nav column beside the
  * doc pane, mirroring `FactoryPageShell`'s frame (`ChatLayout` + `Sidebar` +
  * `ChatHeader`). Reachable only when `isPdlcEnabled()` (gated in
  * `router.tsx`/`Sidebar.tsx`) — the routes it calls only exist behind the
- * pdlc-studio fold, so this page assumes they're present.
+ * pdlc-studio fold, so this page assumes they're present. The doc pane itself
+ * is `KbDocView` (extracted in ticket 13 so the split-workbench panel can
+ * reuse it); this page navigates by pushing a new `/kb/*` route.
  */
 export function KbPage() {
   const overlays = useOverlays();
@@ -23,18 +25,6 @@ export function KbPage() {
   const docPath = params['*'] || undefined;
 
   const tree = useKbTree();
-  const file = useKbFile(docPath);
-
-  const handleInternalLink = (href: string) => {
-    if (!docPath) return;
-    const resolved = resolveInternalKbLink(docPath, href);
-    // Markdown's isRelativeDocLink already restricts data-internal-href to
-    // relative .md targets, so this only fires for a link this handler can't
-    // resolve to a KB doc path (e.g. resolveInternalKbLink rejects it) —
-    // defensive no-op, nothing left to intercept.
-    if (!resolved) return;
-    navigate(`/kb/${resolved}`);
-  };
 
   return (
     <ChatLayout
@@ -61,21 +51,7 @@ export function KbPage() {
             )}
           </nav>
           <div className="min-w-0 flex-1 overflow-y-auto px-6 py-6">
-            {!docPath ? (
-              <Txt as="p" variant="ui-sm" className="text-icon3">
-                Select a document from the tree.
-              </Txt>
-            ) : file.isPending ? (
-              <Txt as="p" variant="ui-sm" className="text-icon3">
-                Loading…
-              </Txt>
-            ) : file.isError ? (
-              <Txt as="p" variant="ui-sm" className="text-error">
-                Failed to load this document.
-              </Txt>
-            ) : (
-              <Markdown onInternalLink={handleInternalLink}>{file.data?.content ?? ''}</Markdown>
-            )}
+            <KbDocView docPath={docPath} onNavigate={resolved => navigate(`/kb/${resolved}`)} />
           </div>
         </div>
       }

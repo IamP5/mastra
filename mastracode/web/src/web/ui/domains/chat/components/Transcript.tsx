@@ -28,6 +28,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 
 import { highlightCode, languageForPath } from '../../../ui/highlight';
+import { useKbPanel } from '../../kb';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import {
@@ -679,6 +680,11 @@ export function TranscriptEntries({
 function MessageBubble({ entry }: { entry: MessageEntry }) {
   // null = no group override; true/false = expand/collapse all in this bubble.
   const [allExpanded, setAllExpanded] = useState<boolean | undefined>(undefined);
+  // Cite-to-open (ticket 13): undefined when the pdlc-studio fold is off, so
+  // assistant Markdown's onInternalLink stays unset in stock chat (see
+  // Markdown.tsx — a defined-but-no-op handler would still preventDefault
+  // every relative-.md-link click).
+  const { onCite } = useKbPanel();
   const parts = entry.message.content.parts ?? [];
   const toolCount = parts.reduce((n, part) => (part.type === 'tool-invocation' ? n + 1 : n), 0);
   const hasRenderablePart = parts.some(
@@ -749,7 +755,7 @@ function MessageBubble({ entry }: { entry: MessageEntry }) {
         </div>
       ) : (
         <div className="prose">
-          <Markdown>{part.text}</Markdown>
+          <Markdown onInternalLink={onCite}>{part.text}</Markdown>
           {entry.streaming && part === lastTextPart && (
             <span className="ml-0.5 inline-block h-[1em] w-0.5 animate-pulse bg-accent1 align-text-bottom" />
           )}
