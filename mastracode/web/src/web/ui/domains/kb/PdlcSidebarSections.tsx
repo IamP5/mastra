@@ -21,6 +21,7 @@ import { useKbDiscoveries, useKbSync } from '../../../../shared/hooks/use-kb';
 import { getRuntimeConfig, isPdlcEnabled } from '../../runtime-config';
 import { ProductSwitcher, useActiveProjectContext } from '../workspaces';
 import { selectedProductMount } from '../workspaces/services/projects';
+import { deriveChipLabel, isDiscoveryVisible } from './discovery-display';
 import { discoveryKbPath } from './kb-links';
 import { deriveSyncBadge, type SyncBadgeVariant } from './sync-badge';
 
@@ -69,12 +70,7 @@ function DiscoveriesSection() {
 
   if (!pdlc) return null;
 
-  // Phase is only derived for charting|active|parked — resolved/abandoned
-  // discoveries have no phase and are never shown here (their thread is
-  // done; nothing for the PM to track).
-  const visible = (discoveries.data ?? []).filter(
-    (d): d is KbDiscovery => d.status === 'charting' || d.status === 'active' || d.status === 'parked',
-  );
+  const visible = (discoveries.data ?? []).filter(isDiscoveryVisible);
 
   if (discoveries.isPending || visible.length === 0) return null;
 
@@ -93,11 +89,7 @@ function DiscoveriesSection() {
 }
 
 function DiscoveryRow({ discovery, mount, repoRoot }: { discovery: KbDiscovery; mount: string; repoRoot: string }) {
-  // 'parked' overrides the derived phase both when the discovery's own
-  // status is parked and when its frontier is exhausted (no open questions
-  // left, even though status hasn't caught up yet) — the checker never
-  // flips status to parked itself (ticket 03).
-  const chipLabel = discovery.status === 'parked' || discovery.frontier_exhausted ? 'parked' : (discovery.phase ?? 'parked');
+  const chipLabel = deriveChipLabel(discovery);
   const kbPath = discoveryKbPath(discovery.path, mount, repoRoot);
   const title = discoveryTitle(discovery.path);
 

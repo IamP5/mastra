@@ -4,6 +4,7 @@
   "description": "MastraCode web surface: API routes, deployable Mastra entry, and the SPA UI. Standalone pnpm project consuming monorepo packages via link: — run pnpm install at the monorepo root first; `pnpm prebuild` builds the linked packages (web:build / web:ui:build run it automatically).",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.8.0+sha512.c1f5e7c4cb241c8f174b743851d82f42b802324afc8b0f116b96adb15aa06664948dde36960a3ba1079ba5b4b29dd0140135b94b5b5f5263592249d68e555f26",
   "scripts": {
     "check": "tsc --noEmit && pnpm check:ui",
     "check:ui": "tsc --noEmit -p src/web/ui/tsconfig.json",

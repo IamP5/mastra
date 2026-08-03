@@ -27,6 +27,16 @@ export default defineConfig({
       '@shared': resolve(pkgRoot, 'src/shared'),
       '@web': resolve(pkgRoot, 'src/web'),
     },
+    // Keeps every `react`/`react-dom` import resolving to the single copy
+    // this package installed, even across nested/transitive imports (e.g.
+    // base-ui's providers). Without this, a stale pnpm store link can leave
+    // `react` and `react-dom` pointing at two different physical copies,
+    // which fails hook-dispatcher checks with
+    // `Cannot read properties of null (reading 'useMemo')`. The actual fix
+    // for that drift is keeping this project's `packageManager` pin in sync
+    // with the monorepo root (see package.json) so `pnpm install` here
+    // always relinks against the same pnpm store generation; this dedupe
+    // list is defense-in-depth on top of that.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
   test: {
