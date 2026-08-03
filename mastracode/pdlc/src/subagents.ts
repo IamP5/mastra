@@ -27,6 +27,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
+import { MC_TOOLS } from '@mastra/code-sdk/tool-names';
 
 import { getHarnessDir } from './config.js';
 
@@ -54,7 +55,9 @@ function readProtocol(): string {
  * - The parent session already ran session-open (the SessionStart hook runs
  *   `pdlc-sync.mjs session-init`) — never pull/repair/reset/stash here, just
  *   `kb_status` then work.
- * - Artifacts land only via `kb_commit` — raw mutating git is denied anyway.
+ * - Artifacts land only via `kb_commit` — these subagents have no shell
+ *   (`allowedWorkspaceTools` below excludes `execute_command` and friends),
+ *   so `kb_commit` is the only path to git that exists for them at all.
  * - `intent` is mandatory on every `kb_commit` call a research or benchmark
  *   run makes, because both runs stage more than one primary-verb doc in a
  *   single transition (a research run stages resolve(Question) + add(
@@ -72,7 +75,7 @@ function readProtocol(): string {
  */
 const PREAMBLE = `You are running as an AFK subagent with no parent conversation history — the task text below is everything you know; if it does not name the ticket path, you cannot proceed and should say so in your summary instead of guessing.
 
-The parent session already opened this repo (the SessionStart hook ran session-init) — never pull, rebase, reset, or stash; just call \`kb_status\` first, then do the work described below. Land every artifact only through \`kb_commit\` — raw mutating git is denied.
+The parent session already opened this repo (the SessionStart hook ran session-init) — never pull, rebase, reset, or stash; just call \`kb_status\` first, then do the work described below. You have no shell — file and search tools only; every artifact lands via \`kb_commit\`.
 
 **Always pass \`intent\` on \`kb_commit\`.** A research run stages resolve + add + add in one transition; a benchmark run stages run + add. Both are multi-primary-verb commits, and \`kb_commit\` refuses those without a selector. Use \`resolve:Question:<NN-slug>\` for a ticket-fired research or benchmark run, or \`run:Benchmark:<slug>\` for a ticketless benchmark re-run. \`intent\` selects among the staged docs — it never overrides what the diff actually says, so a wrong verb or type (e.g. \`resolve:question:...\` lowercase, or \`add\` when the diff says \`run\`) is refused.
 
@@ -90,6 +93,27 @@ function buildInstructions(skillId: 'pm-research' | 'pm-benchmark'): string {
 const AFK_ALLOWED_CONTROLLER_TOOLS = ['kb_status', 'kb_commit', 'web_search', 'web_extract'];
 
 /**
+ * Workspace tool allowlist for the AFK subagents. Neither Agent hooks nor
+ * the guard-git PreToolUse hook are threaded into subagent Agents (hooks
+ * only exist on `codeAgent`, mastracode/sdk/src/index.ts:598), so the only
+ * mechanism that confines these subagents to file/search tools — and keeps
+ * a shell out of their hands entirely — is core's `streamPrepareStep`
+ * filtering (packages/core/src/agent-controller/tools.ts), which activates
+ * only when the definition sets `allowedWorkspaceTools`. Deliberately
+ * excludes `execute_command`, `get_process_output`, `kill_process`,
+ * `delete_file`, and `ast_smart_edit`.
+ */
+const AFK_ALLOWED_WORKSPACE_TOOLS = [
+  MC_TOOLS.VIEW,
+  MC_TOOLS.WRITE_FILE,
+  MC_TOOLS.STRING_REPLACE_LSP,
+  MC_TOOLS.FIND_FILES,
+  MC_TOOLS.SEARCH_CONTENT,
+  MC_TOOLS.FILE_STAT,
+  MC_TOOLS.MKDIR,
+];
+
+/**
  * `pm-research`/`pm-benchmark` — the two AFK subagent definitions pm-discovery
  * fires from the frontier. Both non-forked, both capped at 100 steps (these
  * runs chase primary sources and can take many tool calls), no
@@ -105,6 +129,7 @@ export function buildPdlcSubagents(): AgentControllerSubagent[] {
         'Investigate a product question against high-trust primary sources and land the findings as an immutable Research doc in the bundle. Fired AFK by pm-discovery for `question_type: research` tickets.',
       instructions: buildInstructions('pm-research'),
       allowedControllerTools: AFK_ALLOWED_CONTROLLER_TOOLS,
+      allowedWorkspaceTools: AFK_ALLOWED_WORKSPACE_TOOLS,
       maxSteps: 100,
       forked: false,
     },
@@ -115,6 +140,7 @@ export function buildPdlcSubagents(): AgentControllerSubagent[] {
         "Run or refresh a competitor benchmark — rewrite the competitor's living doc lens-by-lens so the git diff shows what changed. Fired AFK by pm-discovery for `question_type: benchmark` tickets.",
       instructions: buildInstructions('pm-benchmark'),
       allowedControllerTools: AFK_ALLOWED_CONTROLLER_TOOLS,
+      allowedWorkspaceTools: AFK_ALLOWED_WORKSPACE_TOOLS,
       maxSteps: 100,
       forked: false,
     },

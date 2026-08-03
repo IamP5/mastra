@@ -59,6 +59,19 @@ describe('buildPdlcSubagents', () => {
     }
   });
 
+  it('confines both definitions to a workspace tool allowlist that excludes execute_command', () => {
+    const subagents = buildPdlcSubagents();
+    for (const def of subagents) {
+      expect(Array.isArray(def.allowedWorkspaceTools)).toBe(true);
+      expect(def.allowedWorkspaceTools).toEqual(expect.arrayContaining(['view', 'write_file']));
+      expect(def.allowedWorkspaceTools).not.toContain('execute_command');
+      expect(def.allowedWorkspaceTools).not.toContain('get_process_output');
+      expect(def.allowedWorkspaceTools).not.toContain('kill_process');
+      expect(def.allowedWorkspaceTools).not.toContain('delete_file');
+      expect(def.allowedWorkspaceTools).not.toContain('ast_smart_edit');
+    }
+  });
+
   it('caps at 100 steps and does not pin a model (falls back to the current mode)', () => {
     const subagents = buildPdlcSubagents();
     for (const def of subagents) {

@@ -22,7 +22,7 @@ Write each lens from primary sources (the competitor's site, pricing page, chang
 3. New competitor → create `benchmarks/<slug>.md` (`type: Benchmark` — `title`, `description`, `competitor_url`, `cadence`, `last_run`) with all five lenses + index bullet.
 4. Re-run → rewrite each lens section in place against current sources; bump `last_run`.
 5. **Read your own diff.** Each notable delta — a pricing change, a shipped feature that touches an active discovery, a repositioning — graduates to `evidence/<slug>.md` (`source: benchmark`, `source_ref` to the benchmark, `strength: emerging`). The refresh trigger in active discoveries counts these Evidence commits; graduating deltas is how benchmarks reach the PM's next session.
-6. Ticket-fired runs resolve the ticket: `## Resolution` gisting the deltas, linking the diff (`git log -p -1 benchmarks/<slug>.md`) and each Evidence doc. Done when `okf-check` is green and the `run benchmark <slug>` commit is made.
+6. Ticket-fired runs resolve the ticket: `## Resolution` gists the notable deltas in plain language and links the benchmark doc (`benchmarks/<slug>.md`) and each graduated Evidence doc — no git vocabulary, the PM reads this. Done when `okf-check` is green and the `run benchmark <slug>` commit is made.
 
 ## Hard guardrail
 
