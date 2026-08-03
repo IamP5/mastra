@@ -73,11 +73,11 @@ function readProtocol(): string {
  *   inventing a workaround; the commit lock and okf-check gate are the
  *   designed mitigations.
  */
-const PREAMBLE = `You are running as an AFK subagent with no parent conversation history — the task text below is everything you know; if it does not name the ticket path, you cannot proceed and should say so in your summary instead of guessing.
+const PREAMBLE = `You are running as an AFK subagent with no parent conversation history — the task text below is everything you know; if it neither names a ticket path nor explicitly states it is a ticketless run, you cannot proceed and should say so in your summary instead of guessing.
 
 The parent session already opened this repo (the SessionStart hook ran session-init) — never pull, rebase, reset, or stash; just call \`kb_status\` first, then do the work described below. You have no shell — file and search tools only; every artifact lands via \`kb_commit\`.
 
-**Always pass \`intent\` on \`kb_commit\`.** A research run stages resolve + add + add in one transition; a benchmark run stages run + add. Both are multi-primary-verb commits, and \`kb_commit\` refuses those without a selector. Use \`resolve:Question:<NN-slug>\` for a ticket-fired research or benchmark run, or \`run:Benchmark:<slug>\` for a ticketless benchmark re-run. \`intent\` selects among the staged docs — it never overrides what the diff actually says, so a wrong verb or type (e.g. \`resolve:question:...\` lowercase, or \`add\` when the diff says \`run\`) is refused.
+**Always pass \`intent\` on \`kb_commit\`.** A research run stages resolve + add + add in one transition; a benchmark run stages run + add (or, for a first-ever benchmark, add + add). Every one of these is a multi-primary-verb commit, and \`kb_commit\` refuses those without a selector. Use \`resolve:Question:<NN-slug>\` for a ticket-fired research or benchmark run, \`run:Benchmark:<slug>\` for a ticketless benchmark re-run, or \`add:Benchmark:<slug>\` for a ticketless first-ever benchmark creation (no prior benchmark doc exists to "run" against). \`intent\` selects among the staged docs — it never overrides what the diff actually says, so a wrong verb or type (e.g. \`resolve:question:...\` lowercase, or \`run\` when the diff says \`add\`) is refused.
 
 This working tree may be shared with other subagents running in parallel. If \`kb_commit\` comes back \`needs-you\` or \`needs-intent\` in a way that looks like someone else's in-flight write, retry once the transition below is actually complete rather than inventing a new commit strategy.
 

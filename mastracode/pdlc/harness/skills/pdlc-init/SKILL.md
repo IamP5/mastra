@@ -54,7 +54,7 @@ On accept, fire the registered `pm-benchmark` subagent via the `subagent` tool â
 ```
 subagent {
   agentType: "pm-benchmark",
-  task: "New competitor benchmark for <competitor name> at product bundle products/<product-slug>. Create benchmarks/<competitor-slug>.md with all five lenses from primary sources, add the index bullet, and land it."
+  task: "New competitor benchmark for <competitor name> at product bundle products/<product-slug>. This is a ticketless run â€” no ticket path exists; commit with intent add:Benchmark:<competitor-slug>. Create benchmarks/<competitor-slug>.md with all five lenses from primary sources, add the index bullet, and land it."
 }
 ```
 

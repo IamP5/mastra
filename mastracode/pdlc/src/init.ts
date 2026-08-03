@@ -163,6 +163,21 @@ export function buildInitGreeting(): string {
   ].join('\n');
 }
 
+/**
+ * Decides whether `pdlc init`'s post-scaffold boot goes headless or into the
+ * interactive TUI. `argvAfterInit` is the same slice `runInitCommand` takes
+ * (argv after `init`) — NOT raw `process.argv`, whose `argv[2] === 'init'`
+ * token would otherwise be miscounted as a positional prompt by a
+ * general-purpose headless-flag scanner and always force headless mode
+ * (ticket 10 review finding). Only the two flags that actually select
+ * headless mode are checked here.
+ */
+export function selectInitMode(argvAfterInit: string[], opts: { isTTY?: boolean } = {}): 'headless' | 'tui' {
+  const hasPromptFlag = argvAfterInit.some(a => a === '-p' || a === '--prompt');
+  const isTTY = opts.isTTY ?? process.stdin.isTTY;
+  return hasPromptFlag || !isTTY ? 'headless' : 'tui';
+}
+
 /** PM-language refusal shown when `pdlc init` is run inside an existing value stream. Never mentions git/repo. */
 export function existingStreamMessage(_repoRoot: string): string {
   return (

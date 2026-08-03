@@ -16,6 +16,7 @@ import {
   InitInputError,
   parseInitArgs,
   runInitCommand,
+  selectInitMode,
   validateAnswerLine,
   validateNameForSlug,
 } from '../src/init.js';
@@ -23,6 +24,29 @@ import {
 describe('defaultTargetDir', () => {
   it('defaults to ~/ProductStudio/<stream-slug>', () => {
     expect(defaultTargetDir('payments', '/home/pm')).toBe(path.join('/home/pm', 'ProductStudio', 'payments'));
+  });
+});
+
+describe('selectInitMode', () => {
+  it('picks the TUI path for `pdlc init` with a TTY and no flags (argv after "init" is empty)', () => {
+    // Regression for the ticket 10 review finding: a naive scan of raw
+    // process.argv (['node', 'pdlc', 'init']) would miscount "init" itself
+    // as a positional prompt and always select headless. selectInitMode only
+    // ever sees argv *after* init.
+    expect(selectInitMode([], { isTTY: true })).toBe('tui');
+  });
+
+  it('picks headless when `-p`/`--prompt` is passed after init, TTY or not', () => {
+    expect(selectInitMode(['-p', 'hello'], { isTTY: true })).toBe('headless');
+    expect(selectInitMode(['--prompt', 'hello'], { isTTY: true })).toBe('headless');
+  });
+
+  it('picks headless when stdin is not a TTY, even with no flags', () => {
+    expect(selectInitMode([], { isTTY: false })).toBe('headless');
+  });
+
+  it('picks the TUI path when other, unrelated init flags are present with a TTY', () => {
+    expect(selectInitMode(['Payments', '--product', 'Checkout'], { isTTY: true })).toBe('tui');
   });
 });
 

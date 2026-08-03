@@ -30,7 +30,7 @@ import { drainPipedStdin, reopenStdinFromTTY } from '@mastra/code-sdk/utils/stdi
 import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
-import { buildInitGreeting, InitInputError, runInitCommand } from './init.js';
+import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
 import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from './mount.js';
 import { getCurrentVersion } from './version.js';
 
@@ -88,7 +88,7 @@ process.on('unhandledRejection', reason => {
  * `selectMount`'s default precedence, which would auto-mount the sole
  * product bundle instead of root (mount-trap risk, ticket 10).
  */
-async function runInitDispatch(): Promise<never> {
+async function runInitDispatch(): Promise<void> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const ask = async (question: string): Promise<string> => rl.question(question);
 
@@ -109,13 +109,18 @@ async function runInitDispatch(): Promise<never> {
   const greeting = buildInitGreeting();
 
   // Headless (`pdlc init -p ...`) or no TTY: same fallback the normal piped
-  // path uses, with the pdlc-init greeting as the prompt.
-  if (hasHeadlessFlag(process.argv) || !process.stdin.isTTY) {
+  // path uses, with the pdlc-init greeting as the prompt. See selectInitMode
+  // for why this must not scan raw process.argv (ticket 10 review finding).
+  if (selectInitMode(process.argv.slice(3)) === 'headless') {
     return runMCCli(greeting, buildPdlcCreateOptions({ repoRoot, mount: repoRoot }));
   }
 
+  // Mirror main()'s own TUI path (see below): tuiMain() resolves before the
+  // un-awaited tui.run() loop actually starts, so exiting here would
+  // flash-kill the TUI. Return and let the TUI's stdin listeners keep the
+  // process alive; exit stays owned by the SIGINT/SIGTERM handlers.
   await tuiMain(repoRoot, repoRoot, null, greeting);
-  return process.exit(0);
+  return;
 }
 
 async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | null, initialMessage?: string) {

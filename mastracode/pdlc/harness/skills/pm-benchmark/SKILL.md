@@ -23,6 +23,7 @@ Write each lens from primary sources (the competitor's site, pricing page, chang
 4. Re-run → rewrite each lens section in place against current sources; bump `last_run`.
 5. **Read your own diff.** Each notable delta — a pricing change, a shipped feature that touches an active discovery, a repositioning — graduates to `evidence/<slug>.md` (`source: benchmark`, `source_ref` to the benchmark, `strength: emerging`). The refresh trigger in active discoveries counts these Evidence commits; graduating deltas is how benchmarks reach the PM's next session.
 6. Ticket-fired runs resolve the ticket: `## Resolution` gists the notable deltas in plain language and links the benchmark doc (`benchmarks/<slug>.md`) and each graduated Evidence doc — no git vocabulary, the PM reads this. Done when `okf-check` is green and the `run benchmark <slug>` commit is made.
+7. **Ticketless first creation** (e.g. `pdlc-init`'s benchmark first win, before any discovery exists to hold a ticket): commit with intent `add:Benchmark:<slug>` — the doc is new, so `add`, not `run`. A ticketless re-run later still commits `run benchmark <slug>`, same as any other re-run.
 
 ## Hard guardrail
 
