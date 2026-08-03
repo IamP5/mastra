@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { acquireLock, cmdCommit, cmdRecover } from '../repo-template/pdlc/pdlc-sync.mjs';
-import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
+import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlPush, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
 
@@ -146,6 +146,19 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     expect(withIntent.subject).toBe('pdlc(stream): resolve question 01-a');
   });
 
+  it('a staged non-ASCII filename never corrupts scope derivation (NUL-delimited plumbing, no core.quotePath corruption)', async () => {
+    repo = makeSyncRepo();
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, café.'));
+    writeFile(repo.repoRoot, 'products/checkout/café-screenshot.png', 'binary-stand-in');
+
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(true);
+    // Scope must stay "checkout" (the product), never silently degrade to "stream".
+    expect(result.subject).toBe('pdlc(checkout): update product product');
+    expect(result.message).toContain('Pdlc-Path: products/checkout/product.md');
+  });
+
   it('author is the PM (repo-local git config), committer is pdlc-studio', async () => {
     repo = makeSyncRepo();
     const productMd = 'products/checkout/product.md';
@@ -166,6 +179,38 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     expect(result.ok).toBe(true);
     expect(result.pushed).toBe(false);
     expect(result.pushReason).toBe('local-only');
+  });
+
+  it('push cadence "session-end" -> commit never pushes, even with a remote wired', async () => {
+    repo = makeSyncRepo(true);
+    setSyncYamlPush(repo.repoRoot, 'session-end');
+    execFileSync('git', ['add', '-A'], { cwd: repo.repoRoot });
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): update sync config'], { cwd: repo.repoRoot });
+
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, session-end.'));
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(true);
+    expect(result.pushed).toBe(false);
+    expect(result.pushReason).toBe('cadence-deferred');
+    const unpushed = execFileSync('git', ['rev-list', '--count', '@{u}..HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(unpushed).not.toBe('0');
+  });
+
+  it('push cadence "manual" -> commit never pushes, even with a remote wired', async () => {
+    repo = makeSyncRepo(true);
+    setSyncYamlPush(repo.repoRoot, 'manual');
+    execFileSync('git', ['add', '-A'], { cwd: repo.repoRoot });
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): update sync config'], { cwd: repo.repoRoot });
+
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, manual.'));
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(true);
+    expect(result.pushed).toBe(false);
+    expect(result.pushReason).toBe('cadence-deferred');
+    const unpushed = execFileSync('git', ['rev-list', '--count', '@{u}..HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(unpushed).not.toBe('0');
   });
 
   it('push succeeds best-effort when a real remote is wired', async () => {

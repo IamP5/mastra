@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cmdSessionInit, tryPush } from '../repo-template/pdlc/pdlc-sync.mjs';
-import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlRemote, writeFile, type SyncRepo } from './fixtures/sync-repo';
+import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlPush, setSyncYamlRemote, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
 
@@ -105,6 +105,65 @@ describe('pdlc-sync: cmdSessionInit — issue 10 §8 failure-mode matrix', () =>
     await cmdSessionInit(repo.repoRoot); // should not throw despite complex states
     // Direct chokepoint check: tryPush never accepts anything containing "force".
     expect(() => tryPush(repo.repoRoot)).not.toThrow();
+  });
+
+  it('push cadence "session-end" -> session-init still flushes the backlog (session-init IS the session boundary)', async () => {
+    repo = makeSyncRepo(true);
+    setSyncYamlPush(repo.repoRoot, 'session-end');
+    git(repo.repoRoot, ['add', '-A']);
+    git(repo.repoRoot, ['commit', '-m', 'pdlc(stream): update sync config']);
+    git(repo.repoRoot, ['push', 'origin', 'main']);
+
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, local only.'));
+    git(repo.repoRoot, ['add', '-A']);
+    git(repo.repoRoot, ['commit', '-m', 'pdlc(checkout): update product product']);
+
+    const result = await cmdSessionInit(repo.repoRoot);
+    expect(result.pushed).toBe(true);
+    const after = git(repo.repoRoot, ['rev-list', '--count', '@{u}..HEAD']);
+    expect(after).toBe('0');
+  });
+
+  it('push cadence "manual" -> session-init never auto-flushes the backlog', async () => {
+    repo = makeSyncRepo(true);
+    setSyncYamlPush(repo.repoRoot, 'manual');
+    git(repo.repoRoot, ['add', '-A']);
+    git(repo.repoRoot, ['commit', '-m', 'pdlc(stream): update sync config']);
+    git(repo.repoRoot, ['push', 'origin', 'main']);
+
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, local only.'));
+    git(repo.repoRoot, ['add', '-A']);
+    git(repo.repoRoot, ['commit', '-m', 'pdlc(checkout): update product product']);
+
+    const before = git(repo.repoRoot, ['rev-list', '--count', '@{u}..HEAD']);
+    expect(before).toBe('1');
+
+    const result = await cmdSessionInit(repo.repoRoot);
+    expect(result.pushed).toBe(false);
+    const after = git(repo.repoRoot, ['rev-list', '--count', '@{u}..HEAD']);
+    expect(after).toBe('1');
+  });
+
+  it('row 11: push auth failure (GIT_TERMINAL_PROMPT=0 against an https remote requiring auth) -> auth-needed, gh remedy surfaced', async () => {
+    repo = makeSyncRepo(true);
+    // An unpushed local commit so tryPush has something to push.
+    const productMd = 'products/checkout/product.md';
+    writeFile(repo.repoRoot, productMd, readFile(repo.repoRoot, productMd).replace('Mid-market e-commerce teams.', 'Mid-market e-commerce teams, needs-auth.'));
+    git(repo.repoRoot, ['add', '-A']);
+    git(repo.repoRoot, ['commit', '-m', 'pdlc(checkout): update product product']);
+
+    // Repoint the already-tracking "origin" at a real host that requires
+    // auth this machine does not have — git (with GIT_TERMINAL_PROMPT=0,
+    // set unconditionally by runGit) fails immediately and deterministically
+    // with "could not read Username...", never hanging on a credential
+    // prompt or requiring actual repo access.
+    git(repo.repoRoot, ['remote', 'set-url', 'origin', 'https://github.com/anthropics/this-repo-does-not-exist-pdlc-sync-test.git']);
+
+    const result = tryPush(repo.repoRoot);
+    expect(result.pushed).toBe(false);
+    expect(result.reason).toBe('auth-needed');
   });
 
   describe('row 5: push rejected non-fast-forward', () => {

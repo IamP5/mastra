@@ -72,7 +72,13 @@ export function runGit(root, args, opts = {}) {
   if (args.some((a) => typeof a === 'string' && /force/i.test(a))) {
     throw new Error(`runGit: refusing to run a git invocation containing "force": git ${args.join(' ')}`);
   }
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts });
+  // This script is headless automation — it must never hang waiting on an
+  // interactive credential prompt. GIT_TERMINAL_PROMPT=0 makes an
+  // auth-required HTTPS remote fail immediately and deterministically
+  // ("could not read Username...") instead of blocking; callers may still
+  // override via opts.env.
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(opts.env ?? {}) };
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts, env });
 }
 
 function gitOrNull(root, args, opts = {}) {
@@ -279,8 +285,26 @@ export function deriveCommitInfo({ root, scope, docs, intent }) {
     if (!verb || !type || !id) {
       throw new Error(`--intent must be "verb:type:id", got "${intent}"`);
     }
-    const primary = docs.find((d) => d.id === id) ?? docs[0] ?? { relPath: '(unresolved)' };
-    return { refuse: false, verb, type, id, primary };
+    // Intent is a SELECTOR (which staged doc is primary), never an
+    // AUTHORITY: the agent cannot assert a verb/type the diff disagrees
+    // with. No docs[0] fallback on an id miss — an unmatched id is a
+    // refusal, not a guess.
+    const doc = docs.find((d) => d.id === id);
+    if (!doc) {
+      return {
+        refuse: true,
+        reason: `--intent references id "${id}", which is not among the staged docs`,
+        candidates: [],
+      };
+    }
+    if (doc.verb !== verb || doc.type !== type) {
+      return {
+        refuse: true,
+        reason: `--intent "${intent}" disagrees with the diff — "${id}" is actually "${doc.verb} ${doc.type}"`,
+        candidates: [{ type: doc.type, id: doc.id, verb: doc.verb, relPath: doc.relPath }],
+      };
+    }
+    return { refuse: false, verb: doc.verb, type: doc.type, id: doc.id, primary: doc };
   }
 
   const flips = docs.filter((d) => isPrimaryVerb(d.verb));
@@ -301,16 +325,38 @@ export function deriveCommitInfo({ root, scope, docs, intent }) {
 // git status --porcelain parsing
 // ---------------------------------------------------------------------------
 
-export function parsePorcelainPaths(porcelainOutput) {
-  return porcelainOutput
-    .split('\n')
-    .filter((l) => l.trim() !== '')
-    .map((line) => {
-      const rest = line.slice(3);
-      const renameIdx = rest.indexOf(' -> ');
-      const p = renameIdx === -1 ? rest : rest.slice(renameIdx + 4);
-      return p.replace(/^"|"$/g, '');
-    });
+/**
+ * Parses NUL-delimited `git status --porcelain -z` output into a flat list
+ * of paths (destination path only for renames/copies).
+ *
+ * The human-readable `--porcelain` (no `-z`) form quotes and octal-escapes
+ * any non-ASCII path under the default `core.quotePath` — e.g.
+ * `"caf\303\251-screenshot.png"` — and its rename lines use `old -> new`
+ * text framing. Stripping only the surrounding quote characters (the old
+ * approach) left the octal escapes as literal backslash-digit text, which
+ * never matches a real bundle directory again, so scope derivation silently
+ * degraded to "stream". The `-z` plumbing form is raw, unquoted, NUL-safe
+ * bytes; renames are two separate NUL-terminated fields (dest, then orig)
+ * with no `" -> "` token, so a rename/copy status consumes the next field
+ * and discards it.
+ */
+export function parsePorcelainPaths(porcelainZOutput) {
+  const entries = porcelainZOutput.split('\0').filter((e) => e !== '');
+  const paths = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const statusCodes = entry.slice(0, 2);
+    paths.push(entry.slice(3));
+    if (statusCodes.includes('R') || statusCodes.includes('C')) {
+      i++; // consume + discard the paired original-path field
+    }
+  }
+  return paths;
+}
+
+/** Splits NUL-delimited plain path-list plumbing output (e.g. `diff --cached --name-only -z`). */
+function splitNulPaths(output) {
+  return output.split('\0').filter((p) => p !== '');
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +389,7 @@ export async function cmdCommit(root, { scope, intent, body }) {
 
     // 1. Dirty-outside-mount is a hard refusal — write-down enforcement at
     // the transaction boundary, checked BEFORE anything is staged.
-    const statusOut = gitOrNull(root, ['status', '--porcelain']) ?? '';
+    const statusOut = gitOrNull(root, ['status', '--porcelain', '-z']) ?? '';
     const dirtyPaths = parsePorcelainPaths(statusOut);
     for (const p of dirtyPaths) {
       if (p.startsWith('.pdlc/local/')) continue;
@@ -356,8 +402,8 @@ export async function cmdCommit(root, { scope, intent, body }) {
     // 2. Stage only the mount.
     const addPathspec = scope && scope !== '.' ? scope : '.';
     runGit(root, ['add', '-A', '--', addPathspec]);
-    const stagedOut = runGit(root, ['diff', '--cached', '--name-only']).trim();
-    const staged = stagedOut === '' ? [] : stagedOut.split('\n');
+    const stagedOut = runGit(root, ['diff', '--cached', '--name-only', '-z']);
+    const staged = splitNulPaths(stagedOut);
     if (staged.length === 0) {
       return { ok: true, state: 'noop', reason: 'nothing to save' };
     }
@@ -390,7 +436,7 @@ export async function cmdCommit(root, { scope, intent, body }) {
       return {
         ok: false,
         state: 'needs-intent',
-        reason: 'two primary status flips are staged — split the commit or pass --intent verb:type:id',
+        reason: info.reason ?? 'two primary status flips are staged — split the commit or pass --intent verb:type:id',
         candidates: info.candidates,
       };
     }
@@ -410,10 +456,23 @@ export async function cmdCommit(root, { scope, intent, body }) {
     // committer = pdlc-studio.
     runGit(root, ['commit', '-m', message], { env: committerEnv() });
 
-    // 6. Push, best-effort — never gates the commit.
-    const pushResult = tryPush(root);
+    // 6. Push, best-effort — never gates the commit — but only honors the
+    // "every-commit" cadence. "session-end"/"manual" leave the commit in
+    // the local backlog (`@{u}..HEAD`) for session-init (or an explicit
+    // `push` subcommand) to flush later.
+    const syncCfg = parseSyncYaml(root);
+    const pushResult =
+      syncCfg.push === 'every-commit' ? tryPush(root, syncCfg) : { pushed: false, reason: 'cadence-deferred' };
 
-    return { ok: true, state: 'ok', subject, message, pushed: pushResult.pushed, pushReason: pushResult.reason };
+    return {
+      ok: true,
+      state: 'ok',
+      subject,
+      message,
+      pushed: pushResult.pushed,
+      pushReason: pushResult.reason,
+      ...(pushResult.reason === 'auth-needed' ? { pushRemedy: 'Run: gh auth login' } : {}),
+    };
   } finally {
     releaseLock(lockPath);
   }
@@ -422,6 +481,19 @@ export async function cmdCommit(root, { scope, intent, body }) {
 // ---------------------------------------------------------------------------
 // push
 // ---------------------------------------------------------------------------
+
+// Signatures git prints when auth is the reason a push/pull failed (HTTPS
+// credential prompt disabled/expired, or an SSH key that isn't authorized).
+// A generic "sync-blocked" would send the PM into pointless retries; these
+// need the "sign in again" remedy instead.
+const AUTH_FAILURE_RE = /Authentication failed|could not read Username|Permission denied \(publickey\)|\b403\b/;
+
+function isAuthFailure(err) {
+  if (!err) return false;
+  const stderr = typeof err.stderr === 'string' ? err.stderr : err.stderr ? String(err.stderr) : '';
+  const message = typeof err.message === 'string' ? err.message : '';
+  return AUTH_FAILURE_RE.test(stderr) || AUTH_FAILURE_RE.test(message);
+}
 
 export function tryPush(root, syncCfg) {
   syncCfg ??= parseSyncYaml(root);
@@ -441,18 +513,31 @@ export function tryPush(root, syncCfg) {
   try {
     runGit(root, ['push', syncCfg.remote, syncCfg.branch]);
     return { pushed: true };
-  } catch {
-    // Rejected (non-fast-forward) or auth/network failure — try once:
-    // pull --rebase (never autostash), then retry the push.
+  } catch (err) {
+    if (isAuthFailure(err)) return { pushed: false, reason: 'auth-needed' };
+  }
+
+  // Rejected (non-fast-forward) or transient failure — retry up to
+  // `sync.yaml`'s `push_retry` count: pull --rebase (never autostash), then
+  // retry the push. Any attempt whose failure looks like an auth problem
+  // short-circuits straight to `auth-needed` rather than burning retries.
+  const maxRetries = Math.max(0, Number(syncCfg.push_retry) || 0);
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
       runGit(root, ['-c', 'rebase.autoStash=false', 'pull', '--rebase', syncCfg.remote, syncCfg.branch]);
+    } catch (err) {
+      abortRebaseIfInProgress(root);
+      if (isAuthFailure(err)) return { pushed: false, reason: 'auth-needed' };
+      continue;
+    }
+    try {
       runGit(root, ['push', syncCfg.remote, syncCfg.branch]);
       return { pushed: true };
-    } catch {
-      abortRebaseIfInProgress(root);
-      return { pushed: false, reason: 'sync-blocked' };
+    } catch (err) {
+      if (isAuthFailure(err)) return { pushed: false, reason: 'auth-needed' };
     }
   }
+  return { pushed: false, reason: 'sync-blocked' };
 }
 
 function rebaseDirs(root) {
@@ -523,12 +608,15 @@ export async function cmdSessionInit(root) {
   // shipped default and a permanent, valid local-only state, not an error.
   let offline = false;
   let syncBlocked = false;
+  let authNeeded = false;
   const hasRemote = syncCfg.remote && syncCfg.remote !== 'none' && syncCfg.remote !== 'pending';
   if (hasRemote) {
     try {
       runGit(root, ['-c', 'rebase.autoStash=false', 'pull', '--rebase', syncCfg.remote, syncCfg.branch]);
-    } catch {
-      if (abortRebaseIfInProgress(root)) {
+    } catch (err) {
+      if (isAuthFailure(err)) {
+        authNeeded = true;
+      } else if (abortRebaseIfInProgress(root)) {
         syncBlocked = true;
       } else {
         offline = true;
@@ -537,20 +625,31 @@ export async function cmdSessionInit(root) {
   }
 
   // 5. Push-backlog flush — also crashed-between-commit-and-push recovery.
-  const pushResult = hasRemote && !offline && !syncBlocked ? tryPush(root, syncCfg) : { pushed: false, reason: hasRemote ? 'skipped' : 'local-only' };
+  // Honors `sync.yaml`'s cadence: flush on "every-commit" and "session-end"
+  // (session-init IS the session boundary for "session-end"); "manual"
+  // never auto-flushes — the backlog (`@{u}..HEAD`) just keeps accumulating
+  // until an explicit `push` subcommand.
+  const shouldFlush = syncCfg.push !== 'manual';
+  const canPush = hasRemote && !offline && !syncBlocked && !authNeeded && shouldFlush;
+  const pushResult = canPush
+    ? tryPush(root, syncCfg)
+    : { pushed: false, reason: !shouldFlush ? 'cadence-deferred' : hasRemote ? 'skipped' : 'local-only' };
   if (pushResult.reason === 'sync-blocked') syncBlocked = true;
+  if (pushResult.reason === 'auth-needed') authNeeded = true;
 
   // 6. Gate.
   const findings = okf.runCheck(root);
   const check = findings.some((f) => f.severity === 'error') ? 'red' : 'green';
 
   let state = 'ok';
-  if (syncBlocked) state = 'sync-blocked';
+  if (authNeeded) state = 'auth-needed';
+  else if (syncBlocked) state = 'sync-blocked';
   else if (offline) state = 'offline';
   else if (!hasRemote) state = 'local-only';
   else if (check === 'red') state = 'needs-human';
 
   const result = { state, branch, offline, dirty, recovery, check, pushed: pushResult.pushed };
+  if (authNeeded) result.remedy = 'Run: gh auth login';
   writeSyncStatus(root, result);
   return result;
 }
@@ -617,8 +716,24 @@ export function stopGuard(root, stdinPayload) {
 // HookStdinToolEvent JSON from stdin (tool_input.command for execute_command).
 // ---------------------------------------------------------------------------
 
-const DENIED_GIT_RE =
-  /\bgit\s+(commit\b|push\b|pull\b|rebase\b|merge\b|reset\b|stash\b|restore\b|clean\b|cherry-pick\b|filter-branch\b|update-ref\b|checkout\s+--)/;
+// Matches the subcommand token immediately after "git", skipping any number
+// of git GLOBAL options first — `git -C . commit`, `git -c a=b push`, and
+// `git --no-pager commit` are all just as mutating as `git commit`, and a
+// bare-token match (no option-skipping) let every one of them through.
+// Global-option shapes covered: `-c <k=v>` / `-C <path>` (space-separated
+// arg), `--git-dir`/`--work-tree`/`--namespace`/`--exec-path`/`--config-env`
+// with either `=<val>` or a separate `<val>` token, and any other bare
+// `-x`/`--long-flag` (optionally `--long-flag=value`) that takes no
+// separate argument.
+const GIT_GLOBAL_OPTION_SRC =
+  '(?:-[cC]\\s+\\S+' +
+  '|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\\S+|\\s+\\S+)' +
+  '|--?[\\w-]+(?:=\\S+)?)';
+const DENIED_GIT_RE = new RegExp(
+  '\\bgit(?:\\s+' +
+    GIT_GLOBAL_OPTION_SRC +
+    ')*\\s+(commit\\b|push\\b|pull\\b|rebase\\b|merge\\b|reset\\b|stash\\b|restore\\b|clean\\b|cherry-pick\\b|filter-branch\\b|update-ref\\b|checkout\\s+--)',
+);
 
 export function guardGit(stdinPayload) {
   const command = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';

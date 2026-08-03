@@ -139,7 +139,7 @@ describe('pdlc-sync: deriveCommitInfo — two-primary-flips refusal', () => {
     expect(info.candidates).toHaveLength(2);
   });
 
-  it('--intent overrides derivation and bypasses the refusal', () => {
+  it('--intent SELECTS which staged doc is primary; verb/type are taken from the diff-derived doc, not the agent-supplied string', () => {
     const docs = [
       { relPath: 'a.md', type: 'Question', id: 'a', verb: 'resolve' },
       { relPath: 'b.md', type: 'Question', id: 'b', verb: 'drop' },
@@ -152,6 +152,35 @@ describe('pdlc-sync: deriveCommitInfo — two-primary-flips refusal', () => {
     expect(info.primary.relPath).toBe('a.md');
   });
 
+  it('--intent with a bogus verb/type that disagrees with the diff -> refuse, the diff is authoritative', () => {
+    const docs = [
+      { relPath: 'a.md', type: 'Question', id: 'a', verb: 'resolve' },
+      { relPath: 'b.md', type: 'Question', id: 'b', verb: 'drop' },
+    ];
+    const info = deriveCommitInfo({ root: '/repo', scope: '.', docs, intent: 'push:Discovery:a' });
+    expect(info.refuse).toBe(true);
+    expect(info.reason).toMatch(/disagrees with the diff/);
+    expect(info.candidates).toEqual([{ type: 'Question', id: 'a', verb: 'resolve', relPath: 'a.md' }]);
+  });
+
+  it('--intent verb disagreeing with the diff (type matches, verb does not) -> refuse', () => {
+    const docs = [{ relPath: 'a.md', type: 'Question', id: 'a', verb: 'resolve' }];
+    const info = deriveCommitInfo({ root: '/repo', scope: '.', docs, intent: 'drop:Question:a' });
+    expect(info.refuse).toBe(true);
+    expect(info.reason).toMatch(/disagrees with the diff/);
+  });
+
+  it('--intent id typo (no staged doc with that id) -> refuse, never falls back to docs[0]', () => {
+    const docs = [
+      { relPath: 'a.md', type: 'Question', id: 'a', verb: 'resolve' },
+      { relPath: 'b.md', type: 'Question', id: 'b', verb: 'drop' },
+    ];
+    const info = deriveCommitInfo({ root: '/repo', scope: '.', docs, intent: 'resolve:Question:typo-id' });
+    expect(info.refuse).toBe(true);
+    expect(info.reason).toMatch(/not among the staged docs/);
+    expect(info.candidates).toEqual([]);
+  });
+
   it('no docs at all falls back to a generic "update file" shape rather than throwing', () => {
     const info = deriveCommitInfo({ root: '/repo', scope: '.', docs: [], intent: undefined });
     expect(info.refuse).toBe(false);
@@ -159,9 +188,11 @@ describe('pdlc-sync: deriveCommitInfo — two-primary-flips refusal', () => {
   });
 });
 
-describe('pdlc-sync: parsePorcelainPaths', () => {
-  it('parses plain modified/added/untracked lines', () => {
-    const out = ' M products/checkout/product.md\n?? products/checkout/new.md\nA  products/checkout/added.md\n';
+describe('pdlc-sync: parsePorcelainPaths — NUL-delimited plumbing (`git status --porcelain -z`)', () => {
+  it('parses plain modified/added/untracked entries', () => {
+    const out = [' M products/checkout/product.md', '?? products/checkout/new.md', 'A  products/checkout/added.md', ''].join(
+      '\0',
+    );
     expect(parsePorcelainPaths(out)).toEqual([
       'products/checkout/product.md',
       'products/checkout/new.md',
@@ -169,12 +200,17 @@ describe('pdlc-sync: parsePorcelainPaths', () => {
     ]);
   });
 
-  it('parses rename lines, keeping only the destination path', () => {
-    const out = 'R  products/checkout/old.md -> products/checkout/new.md\n';
+  it('parses a rename entry (dest path field, then discards the paired orig-path field) — no " -> " token in -z output', () => {
+    const out = ['R  products/checkout/new.md', 'products/checkout/old.md', ''].join('\0');
     expect(parsePorcelainPaths(out)).toEqual(['products/checkout/new.md']);
   });
 
   it('empty status -> empty list', () => {
     expect(parsePorcelainPaths('')).toEqual([]);
+  });
+
+  it('non-ASCII filenames pass through byte-for-byte — no core.quotePath quoting/octal-escaping under -z', () => {
+    const out = ['?? café-screenshot.png', ''].join('\0');
+    expect(parsePorcelainPaths(out)).toEqual(['café-screenshot.png']);
   });
 });

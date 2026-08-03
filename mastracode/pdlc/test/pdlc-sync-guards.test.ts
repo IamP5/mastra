@@ -67,6 +67,13 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     'git filter-branch --tree-filter x',
     'git update-ref refs/heads/main abc123',
     'git checkout -- products/checkout/product.md',
+    // Global-option bypass shapes (finding 4): a global option between "git"
+    // and the subcommand must not let a mutating command through.
+    'git -C . commit -m "sneaky"',
+    'git -c a=b push',
+    'git --no-pager commit -m "sneaky"',
+    'git --git-dir=.git commit -m "sneaky"',
+    'git --git-dir .git commit -m "sneaky"',
   ];
 
   it.each(deniedCommands)('denies: %s', (command) => {

@@ -75,6 +75,12 @@ export function setSyncYamlRemote(repoRoot: string, remote: string): void {
   fs.writeFileSync(p, text);
 }
 
+export function setSyncYamlPush(repoRoot: string, push: 'every-commit' | 'session-end' | 'manual'): void {
+  const p = path.join(repoRoot, '.pdlc', 'sync.yaml');
+  const text = fs.readFileSync(p, 'utf8').replace(/^push: .*$/m, `push: ${push}`);
+  fs.writeFileSync(p, text);
+}
+
 export function readFile(repoRoot: string, relPath: string): string {
   return fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
 }
