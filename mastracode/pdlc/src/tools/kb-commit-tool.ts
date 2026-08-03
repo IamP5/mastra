@@ -55,12 +55,14 @@ export function buildKbCommitTool({ repoRoot, mount }: KbToolPaths) {
   return createTool({
     id: 'kb_commit',
     description:
-      'Save a finished transition to the knowledge base. This is the only way to save changes — it checks that everything is conformant, derives the save message automatically, and shares it with the team when possible. If two unrelated things changed at once, pass `intent` ("verb:type:id", e.g. "resolve:discovery:pricing-page") to say which one to save first.',
+      'Save a finished transition to the knowledge base. This is the only way to save changes — it checks that everything is conformant, derives the save message automatically, and shares it with the team when possible. If two unrelated things changed at once, pass `intent` ("verb:type:id", e.g. "resolve:Discovery:discovery") to say which one to save first. `type` must match the changed document\'s frontmatter `type:` exactly, case-sensitively (e.g. "Discovery", not "discovery"); `id` is the entry file\'s basename minus ".md" — for a Discovery this is always the literal word "discovery", never its slug.',
     inputSchema: z.object({
       intent: z
         .string()
         .optional()
-        .describe('Disambiguates which changed document is the primary transition when more than one status flip is staged. Format: "verb:type:id".'),
+        .describe(
+          'Disambiguates which changed document is the primary transition when more than one status flip is staged. Format: "verb:type:id" — `type` matches the doc\'s frontmatter `type:` case-sensitively, and `id` is the file basename (e.g. a Discovery\'s id is always "discovery").',
+        ),
     }),
     outputSchema: kbCommitOutputSchema,
     execute: async ({ intent }) => {
