@@ -69,32 +69,32 @@ export function ChatLayout({
         aria-hidden="true"
       />
 
-      {panel === undefined ? (
-        <div className="relative z-1 flex h-full min-w-0 flex-1 flex-col overflow-y-scroll">{mainColumn}</div>
-      ) : (
-        <PanelGroup
-          orientation="horizontal"
-          className="relative z-1 h-full min-w-0 flex-1"
-          defaultLayout={defaultPanelLayout}
-          onLayoutChanged={onPanelLayoutChanged}
-        >
-          <Panel id="chat-main" minSize={360} className="flex h-full min-w-0 flex-col overflow-y-scroll">
-            {mainColumn}
-          </Panel>
-          <PanelSeparator />
-          <CollapsiblePanel
-            direction="right"
-            id="kb-doc-panel"
-            minSize={280}
-            maxSize="60%"
-            defaultSize="40%"
-            collapsedSize={48}
-            collapsible
-          >
-            {panel}
-          </CollapsiblePanel>
-        </PanelGroup>
-      )}
+      <PanelGroup
+        orientation="horizontal"
+        className="relative z-1 flex h-full min-w-0 flex-1 flex-col overflow-y-scroll"
+        defaultLayout={defaultPanelLayout}
+        onLayoutChanged={onPanelLayoutChanged}
+      >
+        <Panel id="chat-main" minSize={360} className="flex h-full min-w-0 flex-col overflow-y-scroll">
+          {mainColumn}
+        </Panel>
+        {panel !== undefined ? (
+          <>
+            <PanelSeparator />
+            <CollapsiblePanel
+              direction="right"
+              id="kb-doc-panel"
+              minSize={280}
+              maxSize="60%"
+              defaultSize="40%"
+              collapsedSize={48}
+              collapsible
+            >
+              {panel}
+            </CollapsiblePanel>
+          </>
+        ) : null}
+      </PanelGroup>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ChatLayout } from '../ChatLayout';
@@ -101,11 +102,13 @@ describe('ChatLayout', () => {
   });
 
   describe('given no panel is provided', () => {
-    it('renders no panel-group element (criterion 4: stock layout unchanged)', () => {
+    it('renders the chat-main panel without a separator or kb-doc panel (criterion 4: stock layout unchanged)', () => {
       const { container } = render(<ChatLayout sidebar={<div />} content={<div>content-slot</div>} />);
 
-      expect(container.querySelector('[data-group]')).toBeNull();
+      expect(screen.getByText('content-slot')).toBeInTheDocument();
       expect(container.querySelector('[data-separator]')).toBeNull();
+      // Only the chat-main Panel should be present, not the kb-doc CollapsiblePanel.
+      expect(container.querySelectorAll('[data-panel]')).toHaveLength(1);
     });
   });
 
@@ -121,6 +124,43 @@ describe('ChatLayout', () => {
 
       expect(screen.getByText('content-slot')).toBeInTheDocument();
       expect(screen.getByText('panel-slot')).toBeInTheDocument();
+    });
+
+    it('never remounts the main column when the panel toggles on and off (regression: review finding)', async () => {
+      const mountSpy = vi.fn();
+      const unmountSpy = vi.fn();
+
+      function Probe() {
+        const [value, setValue] = useState('');
+        useEffect(() => {
+          mountSpy();
+          return unmountSpy;
+        }, []);
+        return <input aria-label="probe" value={value} onChange={e => setValue(e.target.value)} />;
+      }
+
+      const { rerender } = render(
+        <ChatLayout sidebar={<div />} content={<Probe />} />,
+      );
+
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      expect(unmountSpy).not.toHaveBeenCalled();
+
+      const input = screen.getByLabelText('probe');
+      await userEvent.type(input, 'hello');
+      expect(input).toHaveValue('hello');
+
+      // panel: undefined -> defined
+      rerender(<ChatLayout sidebar={<div />} content={<Probe />} panel={<div>panel-slot</div>} />);
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      expect(unmountSpy).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('probe')).toHaveValue('hello');
+
+      // panel: defined -> undefined
+      rerender(<ChatLayout sidebar={<div />} content={<Probe />} />);
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      expect(unmountSpy).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('probe')).toHaveValue('hello');
     });
 
     it('calls onPanelLayoutChanged and honors defaultPanelLayout', () => {
