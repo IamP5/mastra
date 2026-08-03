@@ -52,6 +52,9 @@ function sessionState() {
 function useChatHandlers() {
   server.use(
     http.get(`${TEST_BASE_URL}/auth/me`, () => new Response(null, { status: 404 })),
+    // OnboardingGate re-reads live status (ticket 18 review finding) —
+    // mirrors this suite's always-onboarded baked config.
+    http.get(`${TEST_BASE_URL}/web/pdlc/onboarding/status`, () => HttpResponse.json({ onboarded: true })),
     http.post(`${API}/sessions`, () => HttpResponse.json({ controllerId: 'code', resourceId: RESOURCE_ID, threadId: THREAD_ID })),
     http.get(`${API}/modes`, () => HttpResponse.json({ modes: [{ id: 'build', label: 'Build' }] })),
     http.get(`${API}/models`, () => HttpResponse.json({ models: [] })),

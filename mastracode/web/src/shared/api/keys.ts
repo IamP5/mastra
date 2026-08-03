@@ -27,6 +27,7 @@ export const queryKeys = {
   userSessions: (projectId: string | undefined) => ['user-sessions', projectId ?? null] as const,
   providers: () => ['providers'] as const,
   onboardingGithubStatus: () => ['onboarding', 'github', 'status'] as const,
+  onboardingStatus: () => ['onboarding', 'status'] as const,
   customProviders: () => ['custom-providers'] as const,
   modelPacks: (resourceId: string | undefined) => ['model-packs', resourceId ?? null] as const,
   /** Prefix that matches every `modelPacks(*)` entry — pack CRUD is global, so it invalidates all of them. */

@@ -17,12 +17,13 @@ import type {
   GithubStartResponse,
   GithubStatusResponse,
   OnboardingOkResponse,
+  OnboardingStatusResponse,
 } from '../../web/onboarding-routes.js';
 
 export type { ProviderInfo, CustomProviderInfo, ModelPackInfo, OMConfigInfo };
 export type { DirectoryEntry, DirectoryListing };
 export type { KbTree, KbTreeEntry, KbFile, KbDiscovery, KbSyncStatus };
-export type { AnthropicStartResponse, GithubStartResponse, GithubStatusResponse, OnboardingOkResponse };
+export type { AnthropicStartResponse, GithubStartResponse, GithubStatusResponse, OnboardingOkResponse, OnboardingStatusResponse };
 
 // ── GET response envelopes ─────────────────────────────────────────────────
 

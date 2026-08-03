@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { createBrowserRouter, Navigate, Outlet } from 'react-router';
 import type { RouteObject } from 'react-router';
 
+import { useOnboardingStatus } from '../../shared/hooks/use-onboarding';
 import { SignInPage, useWebAuth } from './domains/auth';
 import Chat from './domains/chat/Chat';
 import { NewPage } from './domains/chat/NewPage';
@@ -57,18 +58,26 @@ function RequireAuth() {
 }
 
 /**
- * pdlc-studio onboarding gate (ticket 18 §C): gated at call time on
- * `pdlc && !pdlc.onboarded` — same pattern `isPdlcEnabled()` uses
- * (router.tsx's own file header, `/kb/*` route below). `window.__MASTRACODE_CONFIG__`
- * is injected once at boot and never changes mid-process, so a completed
- * wizard flips `completed` in local component state rather than expecting
- * `getRuntimeConfig()` to report `onboarded: true` after a reload — reloading
- * here would loop forever (see `OnboardingWizard`'s own risk-note comment).
+ * pdlc-studio onboarding gate (ticket 18 §C). `window.__MASTRACODE_CONFIG__`
+ * is injected once at boot and never changes mid-process — `pdlc.onboarded`
+ * off that object is only a boot-time snapshot, so treating it as the whole
+ * answer resurrects the wizard on any refresh or second tab opened after
+ * `complete` (the server's `index.html` for the NEXT request still bakes in
+ * whatever `studio.json.onboarded` was at ITS start, i.e. `true`, but any tab
+ * that already loaded the OLD `index.html` keeps the stale `false` forever).
+ * `useOnboardingStatus` re-reads the live value (the same `readStudioConfig()`
+ * `POST .../complete` writes through) — the baked config value is used only
+ * as the initial hint while that query is still pending, and local
+ * `completed` state still short-circuits back to the app the instant THIS
+ * tab's wizard finishes, without waiting on a refetch.
  */
 function OnboardingGate() {
   const pdlc = getRuntimeConfig().pdlc;
   const [completed, setCompleted] = useState(false);
-  if (pdlc && !pdlc.onboarded && !completed) {
+  const statusQuery = useOnboardingStatus(pdlc !== undefined);
+  if (!pdlc) return <Outlet />;
+  const onboarded = statusQuery.data?.onboarded ?? pdlc.onboarded;
+  if (!onboarded && !completed) {
     return <OnboardingWizard onComplete={() => setCompleted(true)} />;
   }
   return <Outlet />;

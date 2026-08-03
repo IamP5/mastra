@@ -83,6 +83,18 @@ jobs:
         working-directory: mastracode/pdlc
         run: node scripts/build-release.mjs
 
+      # install.sh downloads a stable-named `pdlc-studio.tar.gz` asset (the
+      # `PDLC_RELEASE_TAG=latest` default path); build-release.mjs's output
+      # is version-named (`pdlc-studio-<version>.tar.gz`), so alias it here
+      # rather than changing what build-release.mjs produces (the versioned
+      # name is also uploaded, for `PDLC_RELEASE_TAG=vX.Y.Z` pins).
+      - name: Alias the release tarball to the stable install.sh asset name
+        if: ${{ inputs.build_release == true }}
+        working-directory: mastracode/pdlc/release
+        run: |
+          versioned="$(ls pdlc-studio-*.tar.gz)"
+          cp "$versioned" pdlc-studio.tar.gz
+
       - name: Upload release tarball artifact
         if: ${{ inputs.build_release == true }}
         uses: actions/upload-artifact@v4
@@ -91,3 +103,27 @@ jobs:
           path: mastracode/pdlc/release/*.tar.gz
           retention-days: 7
           if-no-files-found: error
+
+      # Publishes to the actual install.sh channel: a GitHub Release on
+      # mastra-ai/pdlc-studio-releases (a separate, public repo from this
+      # private monorepo — install.sh's default PDLC_RELEASE_REPO). This
+      # needs a cross-repo token with `contents: write` on that repo,
+      # supplied as the PDLC_RELEASE_TOKEN secret; this workflow's own
+      # `permissions: {}` intentionally grants nothing for it. As of this
+      # ticket, that secret and the target repo's existence are UNVERIFIED —
+      # neither has been provisioned/exercised outside this workflow file.
+      # See ticket 18's "Publish channel" section for the documented gap.
+      - name: Publish release tarball to the release repo
+        if: ${{ inputs.build_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: mastra-ai/pdlc-studio-releases
+          token: ${{ secrets.PDLC_RELEASE_TOKEN }}
+          tag_name: ${{ github.event.inputs.self_contained == 'true' && 'latest-self-contained' || 'latest' }}
+          name: pdlc-studio (${{ github.sha }})
+          draft: false
+          prerelease: true
+          make_latest: true
+          files: |
+            mastracode/pdlc/release/pdlc-studio.tar.gz
+            mastracode/pdlc/release/pdlc-studio-*.tar.gz

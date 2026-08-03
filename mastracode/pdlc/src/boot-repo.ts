@@ -24,6 +24,14 @@ export interface BootRepoDeps {
   pkgRoot: string;
   /** Whether stdin is a real interactive terminal. */
   isTTY: boolean;
+  /**
+   * Whether this invocation is a headless run (`pdlc -p ...` / any
+   * `hasHeadlessFlag(process.argv)` match). Headless has no browser or
+   * terminal to run the wizard's demo-stream consent prompt in, so it must
+   * never provision the demo stream itself — even when stdin happens to be
+   * a TTY (e.g. `pdlc -p "..."` run directly in a terminal).
+   */
+  isHeadless: boolean;
   findRepoRoot: (cwd: string) => string | null;
   resolveServerDir: (pkgRoot: string) => string | undefined;
   readStudioConfig: () => StudioConfig;
@@ -55,9 +63,11 @@ export function resolveNoRepoBoot(deps: BootRepoDeps): BootRepoResult {
   if (repoRoot) return { kind: 'found', repoRoot };
 
   const serverDir = deps.resolveServerDir(deps.pkgRoot);
-  if (!serverDir || !deps.isTTY) {
+  if (!serverDir || !deps.isTTY || deps.isHeadless) {
     // TUI/headless/piped paths: keep the current stderr-exit hint — no
     // repoless server mode, and no browser to run the wizard/demo offer in.
+    // `isHeadless` is checked even when isTTY is true — `pdlc -p "..."` run
+    // directly in a terminal is still headless and must not provision.
     return { kind: 'no-repo-exit' };
   }
 

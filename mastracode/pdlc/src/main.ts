@@ -29,6 +29,7 @@
  */
 import './app-data.js';
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -68,21 +69,68 @@ function isTruthyEnv(name: string): boolean {
 }
 
 /**
+ * Blocking yes/no prompt read straight from `/dev/tty` (ticket 18 review
+ * finding: consent for demo-stream provisioning). `resolveNoRepoBoot` is a
+ * pure, synchronously-dispatching function (see boot-repo.ts's own doc
+ * comment on why) — its injected `provisionDemoStream` dep must stay sync,
+ * so the consent prompt can't be threaded through as an ordinary `await
+ * rl.question(...)` the way `runInitDispatch`/`runJoinCommand` do it. Only
+ * ever called when `deps.isTTY` is already true (the only branch that
+ * reaches the demo path), so `/dev/tty` is guaranteed to exist.
+ */
+function promptYesNoSync(question: string, defaultYes: boolean): boolean {
+  process.stdout.write(question);
+  let answer = '';
+  try {
+    answer = execFileSync('/bin/sh', ['-c', 'read -r line < /dev/tty; printf "%s" "$line"'], {
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    // No usable /dev/tty (e.g. detached from a controlling terminal despite
+    // stdin.isTTY reporting true) — fail open to the default rather than
+    // hanging or crashing the boot.
+    return defaultYes;
+  }
+  process.stdout.write('\n');
+  if (answer === '') return defaultYes;
+  return /^y(es)?$/i.test(answer);
+}
+
+/**
+ * Wraps `provisionDemoStream` with the consent prompt (ticket 18 review
+ * finding: the demo stream must be OFFERED, not silently created). Exits
+ * with the existing no-repo hint on decline — never falls through to
+ * `resolveNoRepoBoot`'s demo dispatch without either consent or an exit.
+ */
+function provisionDemoStreamWithConsent(...args: Parameters<typeof provisionDemoStream>): ReturnType<typeof provisionDemoStream> {
+  const consented = promptYesNoSync('No value stream found. Create a demo stream at ~/PDLC/demo? [Y/n] ', true);
+  if (!consented) {
+    process.stderr.write('pdlc: run inside a value-stream repo, or pdlc init to create one.\n');
+    return process.exit(1);
+  }
+  return provisionDemoStream(...args);
+}
+
+/**
  * Resolves the repo root and mount before any SDK boot work. Exits with a
  * one-line hint when run outside a value-stream repo — `pdlc init` (ticket
  * 10) is not implemented yet.
  */
-async function resolveMountOrExit(mountArg: string | undefined): Promise<{ repoRoot: string; mount: string }> {
+async function resolveMountOrExit(
+  mountArg: string | undefined,
+  isHeadless: boolean,
+): Promise<{ repoRoot: string; mount: string }> {
   const cwd = process.cwd();
   const dispatch = resolveNoRepoBoot({
     cwd,
     pkgRoot,
     isTTY: Boolean(process.stdin.isTTY),
+    isHeadless,
     findRepoRoot,
     resolveServerDir,
     readStudioConfig,
     recordRepoUsed,
-    provisionDemoStream,
+    provisionDemoStream: provisionDemoStreamWithConsent,
   });
 
   let repoRoot: string;
@@ -495,12 +543,20 @@ async function main() {
     studioPort = parsed;
   }
 
-  const { repoRoot, mount } = await resolveMountOrExit(mountArg);
+  // Computed once, before mount resolution, so resolveMountOrExit's no-repo
+  // dispatch can treat a headless invocation the same as a non-TTY one — a
+  // headless run has no browser/terminal to run the wizard's demo-stream
+  // consent prompt in, so it must never provision anything on its own
+  // (ticket 18 review finding: silently writing to disk for `pdlc -p ...`
+  // in CI/scripts is undisclosed side effects, not a courtesy).
+  const isHeadless = hasHeadlessFlag(process.argv);
+
+  const { repoRoot, mount } = await resolveMountOrExit(mountArg, isHeadless);
 
   // Headless runs go through the stock mastracode CLI with the pdlc extras
   // passed as config overrides, so `pdlc -p` gets the same harness, mount,
   // and write confinement as the TUI. Headless never boots the studio.
-  if (hasHeadlessFlag(process.argv)) {
+  if (isHeadless) {
     return runMCCli(undefined, buildPdlcCreateOptions({ repoRoot, mount }));
   }
 

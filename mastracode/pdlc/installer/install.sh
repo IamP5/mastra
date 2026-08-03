@@ -89,8 +89,10 @@ fi
 # ---------------------------------------------------------------------------
 if [ -n "$PDLC_RELEASE_TARBALL_URL" ]; then
   TARBALL_URL="$PDLC_RELEASE_TARBALL_URL"
+elif [ "$PDLC_RELEASE_TAG" = "latest" ]; then
+  TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/latest/download/pdlc-studio.tar.gz"
 else
-  TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/${PDLC_RELEASE_TAG}/download/pdlc-studio.tar.gz"
+  TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/download/${PDLC_RELEASE_TAG}/pdlc-studio.tar.gz"
 fi
 
 log "downloading pdlc-studio from $TARBALL_URL"

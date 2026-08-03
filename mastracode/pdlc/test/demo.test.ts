@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { provisionDemoStream } from '../src/demo.js';
+import { scaffoldValueStream } from '../src/bootstrap/scaffold.js';
+import { DEMO_PRODUCT_DESC, DEMO_PRODUCT_NAME, DEMO_STREAM_DESC, DEMO_STREAM_NAME, provisionDemoStream } from '../src/demo.js';
 import { runCheck } from '../repo-template/pdlc/okf-check.mjs';
 
 const author = { name: 'Demo Test', email: 'demo@example.com' };
@@ -67,5 +68,52 @@ describe('provisionDemoStream', () => {
 
     const secondLog = execFileSync('git', ['log', '--format=%H'], { cwd: targetDir, encoding: 'utf8' });
     expect(secondLog).toBe(firstLog);
+  });
+
+  it('resumes and completes the overlay when a prior run left a scaffold-only dir (crash-safety)', () => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-demo-'));
+    const targetDir = path.join(workDir, 'demo');
+
+    // Simulate a crash between the scaffold's bootstrap commit and the
+    // overlay commit: only run scaffoldValueStream directly, never
+    // provisionDemoStream — leaving `.pdlc/` on disk with no sample docs and
+    // no second commit.
+    scaffoldValueStream(
+      {
+        streamName: DEMO_STREAM_NAME,
+        streamDesc: DEMO_STREAM_DESC,
+        productName: DEMO_PRODUCT_NAME,
+        productDesc: DEMO_PRODUCT_DESC,
+        targetDir,
+      },
+      { author, env },
+    );
+    expect(fs.existsSync(path.join(targetDir, '.pdlc'))).toBe(true);
+    expect(fs.existsSync(path.join(targetDir, 'products', 'demo-product', 'discoveries', 'first-run-drop-off', 'discovery.md'))).toBe(
+      false,
+    );
+    const bootstrapLog = execFileSync('git', ['log', '--format=%s'], { cwd: targetDir, encoding: 'utf8' });
+    expect(bootstrapLog.trim().split('\n')).toHaveLength(1);
+    expect(bootstrapLog).toContain('pdlc(stream): bootstrap valuestream');
+
+    // provisionDemoStream against the same (scaffold-only) targetDir must
+    // notice the overlay never landed and complete it — never treat the
+    // existing `.pdlc/` as "already fully provisioned".
+    const result = provisionDemoStream({ targetDir, author, env });
+
+    expect(result.created).toBe(true);
+    expect(result.repoRoot).toBe(targetDir);
+    expect(fs.existsSync(path.join(targetDir, 'products', 'demo-product', 'discoveries', 'first-run-drop-off', 'discovery.md'))).toBe(
+      true,
+    );
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: targetDir, encoding: 'utf8' });
+    expect(status.trim()).toBe('');
+    const log = execFileSync('git', ['log', '--format=%s'], { cwd: targetDir, encoding: 'utf8' });
+    expect(log).toContain('pdlc(stream): add demo sample docs');
+    assertGreen(targetDir);
+
+    // A THIRD call now correctly reports fully-done, no-op.
+    const third = provisionDemoStream({ targetDir, author, env });
+    expect(third.created).toBe(false);
   });
 });

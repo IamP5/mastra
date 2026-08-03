@@ -63,7 +63,20 @@ function useChatHandlers() {
   );
 }
 
-function renderAt(initialEntry: string, onboarded: boolean) {
+/**
+ * Live-status handler (ticket 18 review finding: the baked config value is
+ * only the initial hint — `OnboardingGate` re-reads this endpoint). Defaults
+ * to mirroring the baked `onboarded` value so every existing call site keeps
+ * behaving the same; `liveOnboarded` lets a test diverge the two to prove the
+ * live value — not the boot-time snapshot — wins.
+ */
+function useOnboardingStatusHandler(liveOnboarded: boolean) {
+  server.use(
+    http.get(`${TEST_BASE_URL}/web/pdlc/onboarding/status`, () => HttpResponse.json({ onboarded: liveOnboarded })),
+  );
+}
+
+function renderAt(initialEntry: string, bakedOnboarded: boolean, liveOnboarded: boolean = bakedOnboarded) {
   localStorage.setItem('mastracode-projects', JSON.stringify([localProject]));
   localStorage.setItem('mastracode-active-project', localProject.id);
   window.__MASTRACODE_CONFIG__ = {
@@ -71,10 +84,11 @@ function renderAt(initialEntry: string, onboarded: boolean) {
       repoRoot: '/repo',
       mounts: [{ path: '/repo', kind: 'stream' }],
       activeMount: '/repo',
-      onboarded,
+      onboarded: bakedOnboarded,
       appName: 'pdlc-studio',
     },
   };
+  useOnboardingStatusHandler(liveOnboarded);
   const router = createMemoryRouter(createAppRoutes(), { initialEntries: [initialEntry] });
   renderWithProviders(<RouterProvider router={router} />);
   return { router };
@@ -125,6 +139,18 @@ describe('onboarding gate', () => {
     await user.click(screen.getByRole('button', { name: /start chatting/i }));
 
     await waitFor(() => expect(completeCalled).toBe(true));
+    await waitFor(() => expect(screen.queryByText(/welcome to pdlc-studio/i)).not.toBeInTheDocument());
+  });
+
+  it('does not resurrect the wizard on a remount with a stale baked onboarded:false, once the live status reports true', async () => {
+    useChatHandlers();
+    // Simulates a second tab (or a refresh) that loaded index.html BEFORE
+    // `complete` ran in the first tab: the injected config still says
+    // `onboarded:false` (studio.json.onboarded at THIS process's boot time),
+    // but the live status endpoint — reading the same file `complete` wrote
+    // to — now reports `true`.
+    renderAt('/new', false, true);
+
     await waitFor(() => expect(screen.queryByText(/welcome to pdlc-studio/i)).not.toBeInTheDocument());
   });
 });

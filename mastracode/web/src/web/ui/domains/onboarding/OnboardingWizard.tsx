@@ -14,16 +14,25 @@ import {
 import { useSaveProviderKey } from '../../../../shared/hooks/use-providers';
 import { getRuntimeConfig } from '../../runtime-config';
 
-type Step = 'anthropic' | 'github' | 'demo';
+type Step = 'anthropic' | 'github' | 'ready';
 
 /**
- * Four-screen onboarding wizard (ticket 18 §C): Claude OAuth first (with an
- * API-key fallback), GitHub device-flow (skippable), then a demo-stream/ready
- * screen that hands off to chat. Gated in `router.tsx` on
- * `pdlc && !pdlc.onboarded` — see that gate's own comment for why this
- * component, not a config reload, is what decides when onboarding is "done"
- * for the rest of this browser session (the injected runtime config is
- * per-process and never changes mid-process).
+ * Three-screen onboarding wizard (ticket 18 §C, revised — see the ticket's
+ * "Deviations" section): Claude OAuth first (with an API-key fallback),
+ * GitHub device-flow (skippable), then a ready screen that hands off to
+ * chat. The advisor brief describes a fourth "demo stream offer" screen —
+ * that offer has moved OUT of this wizard and into the CLI's own TTY
+ * consent prompt (`provisionDemoStreamWithConsent` in
+ * `mastracode/pdlc/src/main.ts`), because the server cannot boot repoless:
+ * by the time this wizard is running in the browser, `pdlc`'s no-repo boot
+ * path has already provisioned (or reused) the demo stream to have
+ * something to mount and serve. So the `ReadyScreen` below reports that the
+ * demo stream already exists — it is not an offer.
+ *
+ * Gated in `router.tsx` on `pdlc && !pdlc.onboarded` — see that gate's own
+ * comment for why this component, not a config reload, is what decides when
+ * onboarding is "done" for the rest of this browser session (the injected
+ * runtime config is per-process and never changes mid-process).
  */
 export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState<Step>('anthropic');
@@ -33,8 +42,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
       <div className="flex w-full max-w-md flex-col gap-6 rounded-lg border border-border1 bg-surface2 p-8">
         <WizardHeader step={step} />
         {step === 'anthropic' && <AnthropicScreen onNext={() => setStep('github')} />}
-        {step === 'github' && <GithubScreen onNext={() => setStep('demo')} />}
-        {step === 'demo' && <DemoScreen onDone={onComplete} />}
+        {step === 'github' && <GithubScreen onNext={() => setStep('ready')} />}
+        {step === 'ready' && <ReadyScreen onDone={onComplete} />}
       </div>
     </div>
   );
@@ -43,7 +52,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 const STEP_LABEL: Record<Step, string> = {
   anthropic: 'Step 1 of 3 — Sign in to Claude',
   github: 'Step 2 of 3 — Connect GitHub (optional)',
-  demo: 'Step 3 of 3 — Get started',
+  ready: 'Step 3 of 3 — Get started',
 };
 
 function WizardHeader({ step }: { step: Step }) {
@@ -190,7 +199,13 @@ function GithubScreen({ onNext }: { onNext: () => void }) {
   );
 }
 
-function DemoScreen({ onDone }: { onDone: () => void }) {
+/**
+ * Reports, not offers — by the time this wizard runs, `pdlc`'s no-repo boot
+ * path has already provisioned (with a CLI-side consent prompt, see this
+ * file's header) or reused the demo stream this screen describes; there is
+ * nothing left for the browser to create.
+ */
+function ReadyScreen({ onDone }: { onDone: () => void }) {
   const completeMutation = useCompleteOnboarding();
   const pdlc = getRuntimeConfig().pdlc;
 

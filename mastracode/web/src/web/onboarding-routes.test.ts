@@ -211,3 +211,20 @@ describe('POST /web/pdlc/onboarding/complete', () => {
     expect(onDisk.onboarded).toBe(true);
   });
 });
+
+describe('GET /web/pdlc/onboarding/status', () => {
+  it('reports onboarded:false before complete has run (no studio.json yet)', async () => {
+    const app = buildApp(makeAuthStorage());
+    const res = await app.request('/web/pdlc/onboarding/status');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ onboarded: false });
+  });
+
+  it('reports the live value written by complete — the same file, not a boot-time snapshot', async () => {
+    const app = buildApp(makeAuthStorage());
+    await app.request('/web/pdlc/onboarding/complete', { method: 'POST' });
+
+    const res = await app.request('/web/pdlc/onboarding/status');
+    expect(await res.json()).toEqual({ onboarded: true });
+  });
+});

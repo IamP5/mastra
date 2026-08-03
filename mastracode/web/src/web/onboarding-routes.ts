@@ -30,7 +30,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { loginAnthropic } from '@mastra/code-sdk/auth/providers/anthropic';
 
-import { markOnboarded } from '../../../pdlc/src/studio-config.js';
+import { markOnboarded, readStudioConfig } from '../../../pdlc/src/studio-config.js';
 
 export interface OnboardingRoutesDeps {
   authStorage: AuthStorage;
@@ -58,6 +58,10 @@ export interface GithubStartResponse {
 
 export interface GithubStatusResponse {
   authenticated: boolean;
+}
+
+export interface OnboardingStatusResponse {
+  onboarded: boolean;
 }
 
 /**
@@ -113,6 +117,12 @@ export function __resetOnboardingState(): void {
  *   - `POST /web/pdlc/onboarding/github/start`        — probes `gh auth status`, never spawns the login flow itself
  *   - `GET  /web/pdlc/onboarding/github/status`       — re-probes for the wizard to poll after the PM runs `gh auth login`
  *   - `POST /web/pdlc/onboarding/complete`             — writes `studio.json.onboarded = true`
+ *   - `GET  /web/pdlc/onboarding/status`               — reads the live `studio.json.onboarded`
+ *     (ticket 18 review finding: the baked `runtimeConfig.pdlc.onboarded` is a
+ *     boot-time snapshot — a refresh/second tab after `complete` re-injects the
+ *     stale `false` it had at server start, resurrecting the wizard. This
+ *     route is the same `readStudioConfig()` `complete` writes through, so the
+ *     client can treat the baked value as only an initial hint.)
  */
 export function buildOnboardingRoutes(deps: OnboardingRoutesDeps, exec: ExecFn = defaultExec): ApiRoute[] {
   const { authStorage } = deps;
@@ -226,6 +236,19 @@ export function buildOnboardingRoutes(deps: OnboardingRoutesDeps, exec: ExecFn =
           return c.json({ authenticated: true });
         } catch {
           return c.json({ authenticated: false });
+        }
+      },
+    }),
+
+    registerApiRoute('/web/pdlc/onboarding/status', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: c => {
+        try {
+          const { onboarded } = readStudioConfig();
+          return c.json({ onboarded });
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
         }
       },
     }),

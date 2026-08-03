@@ -9,6 +9,7 @@ function baseDeps(overrides: Partial<BootRepoDeps> = {}): BootRepoDeps {
     cwd: '/nowhere',
     pkgRoot: '/pkg',
     isTTY: true,
+    isHeadless: false,
     findRepoRoot: () => null,
     resolveServerDir: () => '/pkg/server',
     readStudioConfig: () => ({ onboarded: false, repos: [], lastRepo: null }),
@@ -41,6 +42,13 @@ describe('resolveNoRepoBoot', () => {
   it('exits with the stderr hint (no-repo-exit) when no prebuilt server is shipped', () => {
     const result = resolveNoRepoBoot(baseDeps({ resolveServerDir: () => undefined }));
     expect(result).toEqual({ kind: 'no-repo-exit' });
+  });
+
+  it('exits with the stderr hint (no-repo-exit) when headless, even with a TTY and no repo, and never provisions', () => {
+    const provisionDemoStream = vi.fn();
+    const result = resolveNoRepoBoot(baseDeps({ isTTY: true, isHeadless: true, provisionDemoStream }));
+    expect(result).toEqual({ kind: 'no-repo-exit' });
+    expect(provisionDemoStream).not.toHaveBeenCalled();
   });
 
   it('falls back to studio.json.lastRepo when it is still on disk', () => {

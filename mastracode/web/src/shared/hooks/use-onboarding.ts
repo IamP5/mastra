@@ -7,6 +7,7 @@ import type {
   GithubStartResponse,
   GithubStatusResponse,
   OnboardingOkResponse,
+  OnboardingStatusResponse,
 } from '../api/types';
 
 /**
@@ -51,6 +52,29 @@ export function useCompleteOnboarding() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => client.post<OnboardingOkResponse>('/web/pdlc/onboarding/complete'),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.onboardingGithubStatus() }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.onboardingGithubStatus() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.onboardingStatus() });
+    },
+  });
+}
+
+/**
+ * Live onboarding status (ticket 18 review finding): the baked
+ * `runtimeConfig.pdlc.onboarded` is a boot-time snapshot the server injected
+ * into `index.html` — it never changes for the life of that HTML document, so
+ * a refresh or a second tab after `complete` re-serves the stale `false` it
+ * had at server start, resurrecting the wizard. `OnboardingGate` uses this
+ * query (backed by the same `readStudioConfig()` `complete` writes through)
+ * as the source of truth and treats the baked value only as the initial hint
+ * while this query is still pending.
+ */
+export function useOnboardingStatus(enabled: boolean) {
+  const { client } = useApiConfig();
+  return useQuery<OnboardingStatusResponse>({
+    queryKey: queryKeys.onboardingStatus(),
+    queryFn: () => client.get<OnboardingStatusResponse>('/web/pdlc/onboarding/status'),
+    enabled,
+    staleTime: 0,
   });
 }
