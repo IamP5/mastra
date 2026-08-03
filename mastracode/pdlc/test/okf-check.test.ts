@@ -415,3 +415,173 @@ describe('okf-check: L3 index, link, and containment integrity', () => {
     expect(findings.some((f: any) => f.layer === 2 && f.severity === 'error' && /blocked_by/.test(f.msg))).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// frontier subcommand — CLI dispatch + composer (ticket 03)
+//
+// The shared fixture's `discoveries/cross-product-thing/` discovery has no
+// question children out of the box, so these tests add two question files on
+// top of `writeConformantRepo` before exercising the CLI. This is the one
+// deviation from the ticket brief's "it already contains an active discovery
+// with questions" — the fixture as written does not; see the ticket summary.
+// ---------------------------------------------------------------------------
+
+function addFrontierFixtureQuestions(dir: string) {
+  const questionsDir = path.join(dir, 'discoveries/cross-product-thing/questions');
+  fs.mkdirSync(questionsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(questionsDir, '01-frame-opportunity.md'),
+    [
+      '---',
+      'type: Question',
+      'title: "Frame the opportunity"',
+      "description: \"Walk Cagan's 10 questions against the target Opportunity\"",
+      'question_type: grilling',
+      'status: open',
+      'blocked_by: []',
+      '---',
+      '',
+      '## Question',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(questionsDir, '02-solution-divergence.md'),
+    [
+      '---',
+      'type: Question',
+      'title: "Generate candidate solutions"',
+      'description: "Diverge on at least 3 candidate Solutions"',
+      'question_type: grilling',
+      'status: open',
+      'blocked_by: ["01"]',
+      '---',
+      '',
+      '## Question',
+      '',
+    ].join('\n'),
+  );
+}
+
+describe('okf-check: frontier subcommand — default-path regression', () => {
+  it('leaves the bare (no-subcommand) CLI output and exit code byte-identical', () => {
+    corrupt((dir) => {
+      fs.writeFileSync(path.join(dir, 'products/checkout/evidence/trial-stalls.md'), 'Just prose, no frontmatter.\n');
+    });
+    let stdout = '';
+    let exitCode = 0;
+    try {
+      stdout = execFileSync('node', [checkerPath], { cwd: tmpDir, stdio: 'pipe' }).toString();
+    } catch (err: any) {
+      stdout = err.stdout.toString();
+      exitCode = err.status;
+    }
+    expect(exitCode).toBe(1);
+    expect(stdout).toMatch(/^okf-check: L0 error products\/checkout\/evidence\/trial-stalls\.md — missing frontmatter or empty type\n$/);
+  });
+
+  it('still exits 0 on a conformant repo with no arguments', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync('node', [checkerPath], { cwd: tmpDir, stdio: 'pipe' }).toString();
+    expect(out).toBe('');
+  });
+});
+
+describe('okf-check: frontier subcommand — plain mode', () => {
+  it('requires a discovery-dir positional and exits nonzero without one', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    expect(() => execFileSync('node', [checkerPath, 'frontier'], { cwd: tmpDir, stdio: 'pipe' })).toThrow();
+  });
+
+  it('prints "NN <title> [question_type]" lines in NN order, exits 0', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    addFrontierFixtureQuestions(tmpDir);
+    const out = execFileSync('node', [checkerPath, 'frontier', 'discoveries/cross-product-thing'], {
+      cwd: tmpDir,
+      stdio: 'pipe',
+    }).toString();
+    expect(out).toBe('01 Frame the opportunity [grilling]\n');
+  });
+
+  it('exits 0 even when the frontier is exhausted (a query, never a gate)', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync(
+      'node',
+      [checkerPath, 'frontier', 'products/checkout/discoveries/competitor-tracking'],
+      { cwd: tmpDir, stdio: 'pipe' },
+    ).toString();
+    expect(out).toBe('');
+  });
+});
+
+describe('okf-check: frontier subcommand — JSON mode + deriveDiscoveryState', () => {
+  it('emits a single per-discovery object when a positional is given', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    addFrontierFixtureQuestions(tmpDir);
+    const out = execFileSync('node', [checkerPath, 'frontier', 'discoveries/cross-product-thing', '--json'], {
+      cwd: tmpDir,
+      stdio: 'pipe',
+    }).toString();
+    const state = JSON.parse(out);
+    expect(state.path).toBe('discoveries/cross-product-thing/discovery.md');
+    expect(state.status).toBe('active');
+    expect(state.phase).toBe('framing'); // open frame- question
+    expect(state.frontier).toEqual([
+      { nn: '01', path: 'discoveries/cross-product-thing/questions/01-frame-opportunity.md', title: 'Frame the opportunity', question_type: 'grilling' },
+    ]);
+    expect(state.frontier_exhausted).toBe(false);
+    expect(state.refresh).toEqual({ fired: false, count: 0 });
+  });
+
+  it('reports frontier_exhausted: true for an active discovery with no open, unblocked questions', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync('node', [checkerPath, 'frontier', 'discoveries/cross-product-thing', '--json'], {
+      cwd: tmpDir,
+      stdio: 'pipe',
+    }).toString();
+    const state = JSON.parse(out);
+    expect(state.frontier).toEqual([]);
+    expect(state.frontier_exhausted).toBe(true);
+  });
+
+  it('emits a null phase for a resolved discovery', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync(
+      'node',
+      [checkerPath, 'frontier', 'products/checkout/discoveries/competitor-tracking', '--json'],
+      { cwd: tmpDir, stdio: 'pipe' },
+    ).toString();
+    const state = JSON.parse(out);
+    expect(state.status).toBe('resolved');
+    expect(state.phase).toBeNull();
+    expect(state.frontier).toEqual([]);
+    expect(state.frontier_exhausted).toBe(false); // exhaustion only reported for charting|active
+  });
+
+  it('without a positional, emits an array of every discovery repo-wide', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync('node', [checkerPath, 'frontier', '--json'], { cwd: tmpDir, stdio: 'pipe' }).toString();
+    const states = JSON.parse(out);
+    const paths = states.map((s: any) => s.path).sort();
+    expect(paths).toEqual(
+      ['discoveries/cross-product-thing/discovery.md', 'products/checkout/discoveries/competitor-tracking/discovery.md'].sort(),
+    );
+  });
+
+  it('--scope products/checkout narrows the repo-wide listing to that mount', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const out = execFileSync('node', [checkerPath, 'frontier', '--scope', 'products/checkout', '--json'], {
+      cwd: tmpDir,
+      stdio: 'pipe',
+    }).toString();
+    const states = JSON.parse(out);
+    expect(states.map((s: any) => s.path)).toEqual(['products/checkout/discoveries/competitor-tracking/discovery.md']);
+  });
+
+  it('exits nonzero for a discovery-dir that does not exist', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    expect(() =>
+      execFileSync('node', [checkerPath, 'frontier', 'discoveries/does-not-exist', '--json'], { cwd: tmpDir, stdio: 'pipe' }),
+    ).toThrow();
+  });
+});

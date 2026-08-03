@@ -13,16 +13,25 @@
 //
 // CLI usage (run from the repo root):
 //   node .pdlc/okf-check.mjs [--scope <mount-rel-path>]
+//   node .pdlc/okf-check.mjs frontier [discovery-dir] [--scope <mount-rel-path>] [--json]
 //
-// Output: one line per finding —
+// Default (no subcommand) output: one line per finding —
 //   okf-check: L<n> <error|warning> <path> — <msg>
 // Exit code: 1 iff any finding is severity "error"; warnings alone exit 0.
+//
+// `frontier` is a read-only query over a discovery's derived state (phase,
+// frontier, refresh trigger) — it never writes anything and always exits 0
+// unless the invocation itself is broken (bad path, no registry). Plain mode
+// requires a single discovery-dir positional and prints one line per open,
+// unblocked question: "NN <title> [question_type]". `--json` works with or
+// without the positional and emits per-discovery state objects for use by a
+// server route or skill.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-export const CHECKER_VERSION = '0.1.0';
+export const CHECKER_VERSION = '0.2.0';
 
 // ---------------------------------------------------------------------------
 // YAML subset parser
@@ -790,8 +799,339 @@ export function runCheck(root, scope) {
   ];
 }
 
+// ---------------------------------------------------------------------------
+// Frontier / phase derivation — the derive-don't-store engine (issue 05 §2, §4)
+//
+// Every function below is either pure (frontier, phase) or a thin git query
+// (refreshTrigger); `deriveDiscoveryState` composes them plus the fs helpers
+// already defined above. Docs passed into the pure functions use the same
+// `{ path, frontmatter, body }` shape as `finding()`'s root-relative `path` —
+// deliberately not `absPath`, so `deriveFrontier`/`derivePhase` never touch
+// fs and stay trivially testable against literal fixtures.
+// ---------------------------------------------------------------------------
+
+/** doc(absPath-shaped from buildDoc) -> { path, frontmatter, body } (root-relative, posix). */
+function toPathDoc(root, doc) {
+  return { path: relDisplay(root, doc.absPath), frontmatter: doc.frontmatter, body: doc.body };
+}
+
+function readChildDocs(root, discoveryAbsDir, subdir, bundles) {
+  const dirAbs = path.join(discoveryAbsDir, subdir);
+  if (!fs.existsSync(dirAbs)) return [];
+  return listMarkdownFiles(dirAbs).map((f) => toPathDoc(root, buildDoc(root, f, bundles)));
+}
+
+/** Resolve a frontmatter-style relative link (e.g. "../solutions/01-x.md") against a root-relative doc path, purely in string space. */
+function resolvePathLink(fromPath, value) {
+  const dir = path.posix.dirname(fromPath);
+  return path.posix.normalize(path.posix.join(dir, String(value)));
+}
+
+/**
+ * Pure frontier derivation over parsed question docs.
+ * questionDocs: [{ path, frontmatter }] — one entry per file in a discovery's questions/ dir.
+ * Returns open, unblocked questions as [{ nn, path, title, question_type }], sorted by NN.
+ *
+ * Mirrors checkL2's blocked_by handling: String(nn) then sibling filename
+ * startsWith(`${nn}-`) — YAML `[01]` parses to a string, `[1]` to a number.
+ * A blocker resolves when the sibling's status is "resolved" OR "dropped"
+ * (dropping a blocker unblocks — issue 05 §2).
+ */
+export function deriveFrontier(questionDocs) {
+  function blockersResolved(blockedBy) {
+    if (blockedBy === undefined || blockedBy === null || blockedBy === '') return true;
+    const list = Array.isArray(blockedBy) ? blockedBy : [blockedBy];
+    if (list.length === 0) return true;
+    return list.every((nn) => {
+      const nnStr = String(nn);
+      const sibling = questionDocs.find((d) => path.posix.basename(d.path).startsWith(`${nnStr}-`));
+      if (!sibling) return false;
+      const status = sibling.frontmatter?.status;
+      return status === 'resolved' || status === 'dropped';
+    });
+  }
+
+  const items = questionDocs
+    .filter((d) => d.frontmatter?.status === 'open' && blockersResolved(d.frontmatter?.blocked_by))
+    .map((d) => {
+      const base = path.posix.basename(d.path);
+      const m = base.match(/^(\d+)-/);
+      return {
+        nn: m ? m[1] : base,
+        path: d.path,
+        title: d.frontmatter?.title,
+        question_type: d.frontmatter?.question_type,
+      };
+    });
+
+  items.sort((a, b) => parseInt(a.nn, 10) - parseInt(b.nn, 10));
+  return items;
+}
+
+const FRAME_QUESTION_RE = /^\d+-frame-/;
+const REFRESH_QUESTION_RE = /^\d+-refresh-opportunity-space/;
+const ASSUMPTION_CATEGORIES = ['desirability', 'usability', 'feasibility', 'viability', 'ethical'];
+const ACTIVE_SOLUTION_STATUSES = new Set(['candidate', 'testing', 'promoted']);
+const DECOMPOSABLE_SOLUTION_STATUSES = new Set(['candidate', 'testing']);
+
+/**
+ * Pure phase derivation over a discovery's children (issue 05 §4). First
+ * match wins, top to bottom. Derived only for status charting|active|parked;
+ * resolved|abandoned discoveries have no phase.
+ *
+ * @param {{ path: string, frontmatter: object, body: string }} discoveryDoc
+ * @param {{ opportunityDoc: object|null, questions: object[], solutions: object[], assumptions: object[], refreshFired: boolean }} ctx
+ */
+export function derivePhase(discoveryDoc, { opportunityDoc, questions, solutions, assumptions, refreshFired }) {
+  const status = discoveryDoc.frontmatter?.status;
+  if (status !== 'charting' && status !== 'active' && status !== 'parked') return null;
+
+  // 1. framing
+  const openFrameQuestion = questions.some(
+    (q) => q.frontmatter?.status === 'open' && FRAME_QUESTION_RE.test(path.posix.basename(q.path)),
+  );
+  const resolvedFrameQuestion = questions.some(
+    (q) => q.frontmatter?.status === 'resolved' && FRAME_QUESTION_RE.test(path.posix.basename(q.path)),
+  );
+  const opportunityEvidenceEmpty = isEmptyValue(opportunityDoc?.frontmatter?.evidence);
+  if (openFrameQuestion || (opportunityEvidenceEmpty && !resolvedFrameQuestion)) {
+    return 'framing';
+  }
+
+  // 2. mapping
+  const openRefreshQuestion = questions.some(
+    (q) => q.frontmatter?.status === 'open' && REFRESH_QUESTION_RE.test(path.posix.basename(q.path)),
+  );
+  if (openRefreshQuestion || refreshFired) {
+    return 'mapping';
+  }
+
+  // 3. solutioning
+  const activeSolutionCount = solutions.filter((s) => ACTIVE_SOLUTION_STATUSES.has(s.frontmatter?.status)).length;
+  if (activeSolutionCount < 3) {
+    return 'solutioning';
+  }
+
+  // 4. decomposing
+  const decomposableSolutions = solutions.filter((s) => DECOMPOSABLE_SOLUTION_STATUSES.has(s.frontmatter?.status));
+  const hasDecomposingGap = decomposableSolutions.some((sol) => {
+    const coverage = (extractSection(sol.body ?? '', '## Coverage') || '').toLowerCase();
+    return ASSUMPTION_CATEGORIES.some((category) => {
+      if (coverage.includes(category)) return false; // waived
+      const covered = assumptions.some((a) => {
+        if (a.frontmatter?.category !== category) return false;
+        if (isEmptyValue(a.frontmatter?.solution)) return false;
+        return resolvePathLink(a.path, a.frontmatter.solution) === sol.path;
+      });
+      return !covered;
+    });
+  });
+  if (hasDecomposingGap) {
+    return 'decomposing';
+  }
+
+  // 5. testing
+  const hasTestingGap = assumptions.some(
+    (a) =>
+      a.frontmatter?.importance === 'high' &&
+      (a.frontmatter?.evidence_strength === 'none' || a.frontmatter?.evidence_strength === 'weak') &&
+      (a.frontmatter?.status === 'untested' || a.frontmatter?.status === 'testing'),
+  );
+  if (hasTestingGap) {
+    return 'testing';
+  }
+
+  // 6. deciding
+  return 'deciding';
+}
+
+/**
+ * The Torres refresh trigger, derived from git history alone (issue 05 §4):
+ * count commits since discovery.md's last commit that touched the home
+ * bundle's interviews/ or evidence/ dirs. >=3 => fired. No repo, no HEAD, or
+ * discovery.md never committed => { fired: false, count: 0 } (zero-state,
+ * timestamp-safe form of the issue's --since one-liner).
+ */
+export function refreshTrigger(root, discoveryRelDir) {
+  if (!isGitRepoWithCommits(root)) return { fired: false, count: 0 };
+
+  const discoveryAbsDir = path.resolve(root, discoveryRelDir);
+  const discoveryMdRel = toPosix(path.relative(root, path.join(discoveryAbsDir, 'discovery.md')));
+
+  let lastCommit;
+  try {
+    lastCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', discoveryMdRel], { cwd: root, stdio: 'pipe' })
+      .toString()
+      .trim();
+  } catch {
+    return { fired: false, count: 0 };
+  }
+  if (!lastCommit) return { fired: false, count: 0 };
+
+  const bundles = discoverBundles(root);
+  const bundle = homeBundleOf(path.join(discoveryAbsDir, 'discovery.md'), bundles) || root;
+  const interviewsRel = toPosix(path.relative(root, path.join(bundle, 'interviews')));
+  const evidenceRel = toPosix(path.relative(root, path.join(bundle, 'evidence')));
+
+  let count = 0;
+  try {
+    const out = execFileSync(
+      'git',
+      ['rev-list', '--count', `${lastCommit}..HEAD`, '--', interviewsRel, evidenceRel],
+      { cwd: root, stdio: 'pipe' },
+    )
+      .toString()
+      .trim();
+    count = parseInt(out, 10) || 0;
+  } catch {
+    return { fired: false, count: 0 };
+  }
+
+  return { fired: count >= 3, count, since_commit: lastCommit };
+}
+
+function resolveDiscoveryDir(root, discoveryRelDir) {
+  let abs = path.resolve(root, discoveryRelDir);
+  if (path.basename(abs) === 'discovery.md') abs = path.dirname(abs);
+  return abs;
+}
+
+/**
+ * Composes deriveFrontier + derivePhase + refreshTrigger for one discovery.
+ * Used by the CLI. `scope` is accepted for signature symmetry with the rest
+ * of the checker's scope handling; a single discovery's own subtree already
+ * fully determines its state, so it is not currently consulted here — repo-
+ * wide listing (no positional) is where scope narrows which discoveries run.
+ */
+export function deriveDiscoveryState(root, discoveryRelDir, scope) {
+  void scope;
+  const bundles = discoverBundles(root);
+  const discoveryAbsDir = resolveDiscoveryDir(root, discoveryRelDir);
+  const discoveryAbsPath = path.join(discoveryAbsDir, 'discovery.md');
+  if (!fs.existsSync(discoveryAbsPath)) {
+    throw new Error(`no discovery.md found at "${relDisplay(root, discoveryAbsDir)}"`);
+  }
+
+  const discoveryDoc = toPathDoc(root, buildDoc(root, discoveryAbsPath, bundles));
+
+  let opportunityDoc = null;
+  const oppValue = discoveryDoc.frontmatter?.opportunity;
+  if (!isEmptyValue(oppValue)) {
+    const oppAbs = path.resolve(discoveryAbsDir, String(oppValue));
+    if (fs.existsSync(oppAbs)) opportunityDoc = toPathDoc(root, buildDoc(root, oppAbs, bundles));
+  }
+
+  const questions = readChildDocs(root, discoveryAbsDir, 'questions', bundles);
+  const solutions = readChildDocs(root, discoveryAbsDir, 'solutions', bundles);
+  const assumptions = readChildDocs(root, discoveryAbsDir, 'assumptions', bundles);
+
+  const refresh = refreshTrigger(root, relDisplay(root, discoveryAbsDir));
+  const frontier = deriveFrontier(questions);
+  const status = discoveryDoc.frontmatter?.status;
+  const frontierExhausted = frontier.length === 0 && (status === 'charting' || status === 'active');
+  const phase = derivePhase(discoveryDoc, { opportunityDoc, questions, solutions, assumptions, refreshFired: refresh.fired });
+
+  return {
+    path: discoveryDoc.path,
+    status,
+    phase,
+    frontier,
+    frontier_exhausted: frontierExhausted,
+    refresh,
+  };
+}
+
+/** Every dir (repo-wide, any depth) containing a discovery.md, optionally confined to scope. */
+function findDiscoveryDirs(root, scope) {
+  const scopeAbs = scope ? path.resolve(root, scope) : null;
+  const dirs = [];
+  function walk(dir) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || EXCLUDED_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      const discoveryMd = path.join(full, 'discovery.md');
+      if (fs.existsSync(discoveryMd)) {
+        const { frontmatter } = parseFrontmatter(fs.readFileSync(discoveryMd, 'utf8'));
+        if (frontmatter && frontmatter.type === 'Discovery') {
+          if (!scopeAbs || full === scopeAbs || isPathInside(full, scopeAbs)) dirs.push(full);
+        }
+      }
+      walk(full);
+    }
+  }
+  walk(root);
+  return dirs;
+}
+
+function parseFrontierArgs(args) {
+  const opts = { json: false, scope: undefined, discoveryDir: undefined };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--json') {
+      opts.json = true;
+    } else if (args[i] === '--scope') {
+      opts.scope = args[i + 1];
+      i++;
+    } else if (opts.discoveryDir === undefined) {
+      opts.discoveryDir = args[i];
+    }
+  }
+  return opts;
+}
+
+function runFrontierCli(args) {
+  const opts = parseFrontierArgs(args);
+  const root = process.cwd();
+
+  if (!opts.json) {
+    if (!opts.discoveryDir) {
+      console.error('okf-check frontier: a discovery-dir positional is required in plain mode (use --json for repo-wide output)');
+      process.exit(1);
+    }
+    let state;
+    try {
+      state = deriveDiscoveryState(root, opts.discoveryDir, opts.scope);
+    } catch (err) {
+      console.error(`okf-check frontier: ${err.message}`);
+      process.exit(1);
+      return;
+    }
+    for (const q of state.frontier) {
+      console.log(`${q.nn} ${q.title} [${q.question_type}]`);
+    }
+    process.exit(0);
+    return;
+  }
+
+  let output;
+  try {
+    if (opts.discoveryDir) {
+      output = deriveDiscoveryState(root, opts.discoveryDir, opts.scope);
+    } else {
+      output = findDiscoveryDirs(root, opts.scope).map((d) => deriveDiscoveryState(root, relDisplay(root, d), opts.scope));
+    }
+  } catch (err) {
+    console.error(`okf-check frontier: ${err.message}`);
+    process.exit(1);
+    return;
+  }
+  console.log(JSON.stringify(output));
+  process.exit(0);
+}
+
 function main() {
   const argv = process.argv.slice(2);
+
+  if (argv[0] === 'frontier') {
+    runFrontierCli(argv.slice(1));
+    return;
+  }
+
   let scope;
   const idx = argv.indexOf('--scope');
   if (idx !== -1) scope = argv[idx + 1];
