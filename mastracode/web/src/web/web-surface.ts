@@ -33,6 +33,7 @@ import { buildIntakeRoutes } from './intake/routes.js';
 import { getLinearFeatureDiagnostics, isLinearFeatureEnabled } from './linear/config.js';
 import { ensureLinearDbReady } from './linear/db.js';
 import { buildLinearRoutes } from './linear/routes.js';
+import { buildOnboardingRoutes } from './onboarding-routes.js';
 import { registerSandboxReattach } from './sandbox-reattach-registration.js';
 
 // Wire the core workspace seam to this package's sandbox provisioning as soon
@@ -348,5 +349,10 @@ export function assembleWebApiRoutes(deps: WebApiRoutesDeps): ApiRoute[] {
     ...(deps.intakeReady ? buildIntakeRoutes() : []),
     ...(deps.factoryReady ? buildFactoryRoutes() : []),
     ...(deps.kbMounts ? buildKbRoutes(deps.kbMounts) : []),
+    // Onboarding wizard routes (ticket 18) — gated on the same `kbMounts`
+    // presence check as the KB routes above: both are only set when
+    // `resolvePdlcFold()` found a pdlc-studio fold, so the stock mastracode
+    // surface stays byte-identical when pdlc isn't enabled.
+    ...(deps.kbMounts && deps.authStorage ? buildOnboardingRoutes({ authStorage: deps.authStorage }) : []),
   ];
 }

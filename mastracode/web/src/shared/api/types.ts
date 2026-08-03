@@ -12,10 +12,17 @@
 import type { CustomProviderInfo, ModelPackInfo, OMConfigInfo, ProviderInfo } from '../../web/config-routes.js';
 import type { DirectoryEntry, DirectoryListing } from '../../web/fs-routes.js';
 import type { KbDiscovery, KbFile, KbSyncStatus, KbTree, KbTreeEntry } from '../../web/kb-routes.js';
+import type {
+  AnthropicStartResponse,
+  GithubStartResponse,
+  GithubStatusResponse,
+  OnboardingOkResponse,
+} from '../../web/onboarding-routes.js';
 
 export type { ProviderInfo, CustomProviderInfo, ModelPackInfo, OMConfigInfo };
 export type { DirectoryEntry, DirectoryListing };
 export type { KbTree, KbTreeEntry, KbFile, KbDiscovery, KbSyncStatus };
+export type { AnthropicStartResponse, GithubStartResponse, GithubStatusResponse, OnboardingOkResponse };
 
 // ── GET response envelopes ─────────────────────────────────────────────────
 

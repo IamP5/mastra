@@ -9,6 +9,7 @@
  * `/` so the app can render the draft composer.
  */
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { useState } from 'react';
 import { createBrowserRouter, Navigate, Outlet } from 'react-router';
 import type { RouteObject } from 'react-router';
 
@@ -19,7 +20,8 @@ import { ThreadPage } from './domains/chat/ThreadPage';
 import { BoardPage } from './domains/factory/BoardPage';
 import { MetricsPage } from './domains/factory/MetricsPage';
 import { KbPage } from './domains/kb';
-import { isPdlcEnabled } from './runtime-config';
+import { OnboardingWizard } from './domains/onboarding';
+import { getRuntimeConfig, isPdlcEnabled } from './runtime-config';
 
 /**
  * Full-page placeholder while `/auth/me` resolves — a shimmer block instead
@@ -54,6 +56,24 @@ function RequireAuth() {
   return <Outlet />;
 }
 
+/**
+ * pdlc-studio onboarding gate (ticket 18 §C): gated at call time on
+ * `pdlc && !pdlc.onboarded` — same pattern `isPdlcEnabled()` uses
+ * (router.tsx's own file header, `/kb/*` route below). `window.__MASTRACODE_CONFIG__`
+ * is injected once at boot and never changes mid-process, so a completed
+ * wizard flips `completed` in local component state rather than expecting
+ * `getRuntimeConfig()` to report `onboarded: true` after a reload — reloading
+ * here would loop forever (see `OnboardingWizard`'s own risk-note comment).
+ */
+function OnboardingGate() {
+  const pdlc = getRuntimeConfig().pdlc;
+  const [completed, setCompleted] = useState(false);
+  if (pdlc && !pdlc.onboarded && !completed) {
+    return <OnboardingWizard onComplete={() => setCompleted(true)} />;
+  }
+  return <Outlet />;
+}
+
 /** Inverse guard for /signin: only unauthenticated (auth-enabled) users stay. */
 function SignInGate() {
   const auth = useWebAuth();
@@ -76,32 +96,40 @@ export function createAppRoutes(): RouteObject[] {
       path: '/',
       element: <RequireAuth />,
       children: [
-        { index: true, element: <RedirectToDraftThread /> },
         {
-          // Pathless layout: <Chat /> (providers, session, SSE stream) stays
-          // mounted while navigating between thread URLs, so thread navigation
-          // never tears down or reconnects the session.
-          element: <Chat />,
+          // pdlc-studio only (ticket 18): pathless layout gating every route
+          // below on onboarding. Stock mastracode has no `pdlc` runtime
+          // config, so `OnboardingGate` is a no-op `<Outlet />` there.
+          element: <OnboardingGate />,
           children: [
-            { path: 'new', element: <NewPage /> },
-            { path: 'threads/:threadId', element: <ThreadPage /> },
-            // Personal (non-factory) sessions: same thread page, but the
-            // session provider binds to the user's own resourceId + worktree.
-            { path: 'user/threads/:threadId', element: <ThreadPage /> },
-            { path: 'factory/board', element: <BoardPage /> },
-            { path: 'factory/metrics', element: <MetricsPage /> },
-            // pdlc-studio only (ticket 12): a splat route so bare `/kb` also
-            // matches (splat = ''). Gated at call time — `isPdlcEnabled()`
-            // reads the injected runtime config, which lands on `window`
-            // before this module's routes are built.
-            ...(isPdlcEnabled() ? [{ path: 'kb/*', element: <KbPage /> }] : []),
-            // Legacy Factory pages, folded into the Board.
-            { path: 'factory/intake', element: <Navigate to="/factory/board" replace /> },
-            { path: 'factory/review', element: <Navigate to="/factory/board" replace /> },
+            { index: true, element: <RedirectToDraftThread /> },
+            {
+              // Pathless layout: <Chat /> (providers, session, SSE stream) stays
+              // mounted while navigating between thread URLs, so thread navigation
+              // never tears down or reconnects the session.
+              element: <Chat />,
+              children: [
+                { path: 'new', element: <NewPage /> },
+                { path: 'threads/:threadId', element: <ThreadPage /> },
+                // Personal (non-factory) sessions: same thread page, but the
+                // session provider binds to the user's own resourceId + worktree.
+                { path: 'user/threads/:threadId', element: <ThreadPage /> },
+                { path: 'factory/board', element: <BoardPage /> },
+                { path: 'factory/metrics', element: <MetricsPage /> },
+                // pdlc-studio only (ticket 12): a splat route so bare `/kb` also
+                // matches (splat = ''). Gated at call time — `isPdlcEnabled()`
+                // reads the injected runtime config, which lands on `window`
+                // before this module's routes are built.
+                ...(isPdlcEnabled() ? [{ path: 'kb/*', element: <KbPage /> }] : []),
+                // Legacy Factory pages, folded into the Board.
+                { path: 'factory/intake', element: <Navigate to="/factory/board" replace /> },
+                { path: 'factory/review', element: <Navigate to="/factory/board" replace /> },
+              ],
+            },
+            // Legacy deep links (the app used to serve everything at any path).
+            { path: '*', element: <RedirectToDraftThread /> },
           ],
         },
-        // Legacy deep links (the app used to serve everything at any path).
-        { path: '*', element: <RedirectToDraftThread /> },
       ],
     },
     { path: '/signin', element: <SignInGate /> },
