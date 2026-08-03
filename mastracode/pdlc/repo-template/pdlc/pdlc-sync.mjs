@@ -17,6 +17,7 @@
 //   node .pdlc/pdlc-sync.mjs session-init [--json]
 //   node .pdlc/pdlc-sync.mjs commit --scope <mount-rel> [--intent v:t:id] [--body <text>] [--json]
 //   node .pdlc/pdlc-sync.mjs recover [--json]
+//   node .pdlc/pdlc-sync.mjs approve-ready <spec-id>   (interactive-TTY only — the human-only ready-edge landing path)
 //   node .pdlc/pdlc-sync.mjs push [--json]
 //   node .pdlc/pdlc-sync.mjs status [--json] [--scope <mount-rel>]
 //   node .pdlc/pdlc-sync.mjs tracker [--json] [--set owner/repo]
@@ -383,6 +384,36 @@ function readFrontmatterWorking(root, okf, relPath) {
   }
 }
 
+/**
+ * Diffs the working tree against HEAD for every Spec doc and applies the
+ * same `grilled -> ready` predicate as cmdCommit step 4b (type Spec,
+ * after.status === 'ready', before?.status !== 'ready'). Shared by
+ * cmdRecover and cmdSessionInit's dirty+green auto-recover so BOTH refuse
+ * to auto-commit a ready flip they did not originate — auto-recover must
+ * never be able to land the one human-only edge in the system, no matter
+ * whether the flip arrived via a raw working-tree edit or via an
+ * edit-then-refused-kb_commit sequence that left the tree dirty. Operates
+ * over the full working tree (not a staged subset) because both callers run
+ * this BEFORE `git add -A`.
+ */
+export async function findReadyEdgeFlips(root) {
+  const okf = await loadOkf();
+  const statusOut = gitOrNull(root, ['status', '--porcelain', '-z']) ?? '';
+  const dirtyPaths = parsePorcelainPaths(statusOut);
+  const flips = [];
+  for (const p of dirtyPaths) {
+    if (!p.endsWith('.md') || path.basename(p) === 'index.md') continue;
+    const after = readFrontmatterWorking(root, okf, p);
+    const before = readFrontmatterAtHead(root, okf, p);
+    const type = after?.type ?? before?.type;
+    if (type !== 'Spec') continue;
+    if (after?.status === 'ready' && before?.status !== 'ready') {
+      flips.push(p);
+    }
+  }
+  return flips;
+}
+
 export async function cmdCommit(root, { scope, intent, body }) {
   const okf = await loadOkf();
   const lockPath = acquireLock(root);
@@ -439,22 +470,35 @@ export async function cmdCommit(root, { scope, intent, body }) {
     // editing an existing Spec (before?.status !== 'ready') or by adding a
     // brand-new Spec already at `ready`, or via a rename (before == null in
     // both cases, so this catches both bypasses uniformly). A human's own
-    // flip still lands — not through this path, but through
-    // cmdSessionInit's dirty+green auto-recover commit, which never calls
-    // cmdCommit. This is deliberately agent-path-only, not an okf-check
-    // rule: a ready Spec is conformant world-state; the question is only
-    // who is allowed to author the transition.
+    // flip lands only through the `approve-ready <spec-id>` subcommand,
+    // which is gated on an interactive TTY (agent execute_command is
+    // non-TTY) and commits only that one Spec's flip. It deliberately does
+    // NOT land via cmdRecover or cmdSessionInit's dirty+green auto-recover —
+    // both call findReadyEdgeFlips() before staging anything and refuse
+    // with `needs-human` if a ready flip is sitting in the working tree, so
+    // auto-recover can never be the path that lands this edge. This is
+    // deliberately agent-path-only, not an okf-check rule: a ready Spec is
+    // conformant world-state; the question is only who is allowed to author
+    // the transition, and how.
+    //
+    // A refusal here (or the --intent refusal just below, which is reached
+    // only once staging has already happened) unstages the mount: leaving a
+    // refused ready flip sitting staged would let the NEXT recover pass
+    // pick it up and land it via `git add -A`, quietly reopening the path
+    // this guard exists to close.
     const readyEdgeFlip = docs.find((d) => d.type === 'Spec' && d.after?.status === 'ready' && d.before?.status !== 'ready');
     if (readyEdgeFlip) {
+      runGit(root, ['reset', '--', addPathspec]);
       return {
         ok: false,
         state: 'refused',
-        reason: `marking a Spec "ready" is the PM's call — they flip it themselves outside kb_commit (${readyEdgeFlip.relPath})`,
+        reason: `marking a Spec "ready" is the PM's call — land it yourself with "pdlc-sync.mjs approve-ready ${readyEdgeFlip.id}" from an interactive shell (${readyEdgeFlip.relPath})`,
       };
     }
 
     const info = deriveCommitInfo({ root, scope, docs, intent });
     if (info.refuse) {
+      runGit(root, ['reset', '--', addPathspec]);
       return {
         ok: false,
         state: 'needs-intent',
@@ -610,9 +654,27 @@ export async function cmdSessionInit(root) {
   }
 
   // 3. Dirty-tree recovery. Dirty+green ⇒ auto "recover" commit, continue.
-  // Dirty+red ⇒ needs-human, STOP — never pull over a broken tree.
+  // Dirty+red ⇒ needs-human, STOP — never pull over a broken tree. A
+  // ready-edge flip sitting in the dirty tree is its own STOP, checked
+  // BEFORE the green/red gate and BEFORE `git add -A`: auto-recover must
+  // never be the path that lands the single human-only edge in the system
+  // (see findReadyEdgeFlips and cmdCommit step 4b) — the PM lands it
+  // themselves via `approve-ready <spec-id>`.
   const dirty = (gitOrNull(root, ['status', '--porcelain']) ?? '').trim() !== '';
   if (dirty) {
+    const readyFlips = await findReadyEdgeFlips(root);
+    if (readyFlips.length > 0) {
+      const result = {
+        state: 'needs-human',
+        branch,
+        dirty: true,
+        recovery,
+        reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's the PM's call, land it with "pdlc-sync.mjs approve-ready <spec-id>" from an interactive shell`,
+      };
+      writeSyncStatus(root, result);
+      return result;
+    }
+
     const findings = okf.runCheck(root);
     const errors = findings.filter((f) => f.severity === 'error');
     if (errors.length === 0) {
@@ -684,6 +746,21 @@ export async function cmdRecover(root) {
   const okf = await loadOkf();
   const dirty = (gitOrNull(root, ['status', '--porcelain']) ?? '').trim() !== '';
   if (!dirty) return { ok: true, state: 'ok', reason: 'nothing to recover' };
+
+  // Ready-edge STOP, same as cmdSessionInit step 3 — checked before the
+  // green/red gate and before `git add -A` so a ready flip never gets
+  // scooped up by auto-recover's commit, whether the flip is a raw
+  // working-tree edit or the leftover of an edit-then-refused-kb_commit
+  // sequence.
+  const readyFlips = await findReadyEdgeFlips(root);
+  if (readyFlips.length > 0) {
+    return {
+      ok: false,
+      state: 'needs-human',
+      reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's the PM's call, land it with "pdlc-sync.mjs approve-ready <spec-id>" from an interactive shell`,
+    };
+  }
+
   const findings = okf.runCheck(root);
   const errors = findings.filter((f) => f.severity === 'error');
   if (errors.length > 0) {
@@ -692,6 +769,65 @@ export async function cmdRecover(root) {
   runGit(root, ['add', '-A']);
   runGit(root, ['commit', '-m', 'pdlc(stream): recover uncommitted work'], { env: committerEnv() });
   return { ok: true, state: 'ok', recovery: 'recovered' };
+}
+
+// ---------------------------------------------------------------------------
+// approve-ready — the human-only landing path for a Spec's `grilled ->
+// ready` flip. Neither cmdCommit (blocked by the 4b guard) nor cmdRecover/
+// cmdSessionInit's auto-recover (blocked by findReadyEdgeFlips) can land
+// this transition; this is the only path left, and it is gated on an
+// interactive TTY so agent `execute_command` — which is always non-TTY —
+// can never invoke it even before guardGit's second deny pattern (below)
+// blocks the raw invocation at the shell level.
+// ---------------------------------------------------------------------------
+
+export async function cmdApproveReady(root, specId) {
+  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+    return {
+      ok: false,
+      state: 'refused',
+      reason: 'approve-ready requires an interactive terminal — this is the PM\'s own action, not something agent automation can invoke',
+    };
+  }
+  if (!specId) {
+    return { ok: false, state: 'refused', reason: 'approve-ready requires a spec id: pdlc-sync.mjs approve-ready <spec-id>' };
+  }
+
+  const okf = await loadOkf();
+  const lockPath = acquireLock(root);
+  try {
+    const flips = await findReadyEdgeFlips(root);
+    const target = flips.find((p) => path.basename(p, '.md') === specId);
+    if (!target) {
+      return { ok: false, state: 'refused', reason: `no uncommitted grilled -> ready flip found for spec "${specId}"` };
+    }
+
+    const bundles = okf.discoverBundles(root);
+    const targetAbs = path.resolve(root, target);
+    const homeBundleAbs = okf.homeBundleOf(targetAbs, bundles);
+    const checkScope = homeBundleAbs ? path.relative(root, homeBundleAbs) : undefined;
+
+    runGit(root, ['add', '--', target]);
+    const findings = okf.runCheck(root, checkScope);
+    const errors = findings.filter((f) => f.severity === 'error');
+    if (errors.length > 0) {
+      runGit(root, ['reset', '--', target]);
+      return { ok: false, state: 'needs-you', findings };
+    }
+
+    const derivedScope = deriveScope(root, [targetAbs], bundles, okf.homeBundleOf);
+    const subject = buildSubject(derivedScope, 'update', 'Spec', specId);
+    const trailers = buildTrailers('update', 'Spec', target);
+    const message = [subject, '', ...trailers].join('\n');
+    runGit(root, ['commit', '-m', message], { env: committerEnv() });
+
+    const syncCfg = parseSyncYaml(root);
+    const pushResult = syncCfg.push === 'every-commit' ? tryPush(root, syncCfg) : { pushed: false, reason: 'cadence-deferred' };
+
+    return { ok: true, state: 'ok', subject, message, pushed: pushResult.pushed, pushReason: pushResult.reason };
+  } finally {
+    releaseLock(lockPath);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -802,10 +938,26 @@ const DENIED_GIT_RE = new RegExp(
     ')*\\s+(commit\\b|push\\b|pull\\b|rebase\\b|merge\\b|reset\\b|stash\\b|restore\\b|clean\\b|cherry-pick\\b|filter-branch\\b|update-ref\\b|checkout\\s+--)',
 );
 
+// pdlc-sync.mjs's own `recover`/`session-init`/`approve-ready` subcommands
+// are human-only landing paths for the ready-edge flip (findReadyEdgeFlips
+// refuses them for the agent-recover case; approve-ready is TTY-gated) —
+// but an agent could still try to shell out to them directly, bypassing the
+// in-process refusal entirely by invoking a fresh process. This denies the
+// raw CLI invocation at the shell level too, same chokepoint as
+// DENIED_GIT_RE. The subcommand always immediately follows the script path
+// in this script's own CLI grammar (see parseArgs/main — no flags precede
+// it), so a tight match keeps this from false-positive-matching an
+// unrelated `--body "...recover..."` string passed to a legitimate
+// `commit` invocation.
+const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready)\b/;
+
 export function guardGit(stdinPayload) {
   const command = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';
   if (DENIED_GIT_RE.test(command)) {
     return { decision: 'block', reason: 'Raw mutating git is disabled here — use kb_commit to save your work' };
+  }
+  if (DENIED_PDLC_SYNC_RE.test(command)) {
+    return { decision: 'block', reason: 'pdlc-sync.mjs recover/session-init/approve-ready are human-only — use kb_commit to save your work' };
   }
   return {};
 }
@@ -861,6 +1013,11 @@ async function main() {
       }
       case 'recover': {
         const result = await cmdRecover(root);
+        console.log(JSON.stringify(result));
+        return;
+      }
+      case 'approve-ready': {
+        const result = await cmdApproveReady(root, opts._[0]);
         console.log(JSON.stringify(result));
         return;
       }

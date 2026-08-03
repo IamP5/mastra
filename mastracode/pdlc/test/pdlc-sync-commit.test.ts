@@ -409,22 +409,77 @@ describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is hu
     expect(headSha(repo.repoRoot)).toBe(before);
   });
 
-  it('the human path stays open: a raw ready flip lands via cmdSessionInit dirty+green auto-recover', async () => {
+  it('auto-recover must never land a ready flip: cmdSessionInit dirty+green refuses a raw ready edit as needs-human, HEAD unchanged', async () => {
     repo = makeSyncRepo();
 
     writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: draft', 'status: grilled'));
     const grill = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
     expect(grill.ok, JSON.stringify(grill)).toBe(true);
+    const before = headSha(repo.repoRoot);
 
-    // The PM flips it themselves, outside kb_commit entirely — modeled here
-    // as a raw working-tree edit, never a raw `git commit`.
+    // A raw working-tree edit modeling the PM flipping the Spec themselves —
+    // never a raw `git commit`. Even though the tree is otherwise green,
+    // dirty+green auto-recover must STOP here rather than sweep the flip
+    // into its own commit: this edge is human-only, and auto-recover is not
+    // the human landing that edge.
     writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
 
     const result = await cmdSessionInit(repo.repoRoot);
-    expect(result.state).toBe('local-only'); // remote: none in this fixture
-    expect(result.recovery).toBe('recovered');
-    expect(gitLogSubjects(repo.repoRoot)[0]).toBe('pdlc(stream): recover uncommitted work');
-    expect(readFile(repo.repoRoot, specRel)).toMatch(/status: ready/);
+    expect(result.state).toBe('needs-human');
+    expect(result.reason).toMatch(/PM's call/);
+    expect(result.reason).toContain(specRel);
+    expect(headSha(repo.repoRoot)).toBe(before);
+    expect(gitLogSubjects(repo.repoRoot)[0]).not.toBe('pdlc(stream): recover uncommitted work');
+    expect(readFile(repo.repoRoot, specRel)).toMatch(/status: ready/); // still dirty, untouched
+  });
+
+  it('auto-recover must never land a ready flip: cmdRecover on the same raw ready edit also refuses as needs-human, HEAD unchanged', async () => {
+    repo = makeSyncRepo();
+
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: draft', 'status: grilled'));
+    const grill = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(grill.ok, JSON.stringify(grill)).toBe(true);
+    const before = headSha(repo.repoRoot);
+
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+
+    const result = await cmdRecover(repo.repoRoot);
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('needs-human');
+    expect(result.reason).toMatch(/PM's call/);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
+
+  it('regression: an edit-then-refused-kb_commit ready flip stays dirty (not staged) and neither cmdRecover nor cmdSessionInit can sweep it into a commit', async () => {
+    repo = makeSyncRepo();
+
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: draft', 'status: grilled'));
+    const grill = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(grill.ok, JSON.stringify(grill)).toBe(true);
+    const before = headSha(repo.repoRoot);
+
+    // The agent attempts the flip through kb_commit — refused, and per
+    // finding 3 the mount is unstaged again on refusal.
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+    const refused = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(refused.ok).toBe(false);
+    expect(refused.state).toBe('refused');
+    expect(headSha(repo.repoRoot)).toBe(before);
+
+    const cachedOut = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(cachedOut).toBe(''); // nothing left staged for a later recover pass to pick up
+
+    // A subsequent recover pass — whether standalone or via session-init —
+    // must still refuse the flip rather than land it now that it's sitting
+    // dirty-but-unstaged.
+    const recover = await cmdRecover(repo.repoRoot);
+    expect(recover.ok).toBe(false);
+    expect(recover.state).toBe('needs-human');
+    expect(headSha(repo.repoRoot)).toBe(before);
+
+    const sessionInit = await cmdSessionInit(repo.repoRoot);
+    expect(sessionInit.state).toBe('needs-human');
+    expect(headSha(repo.repoRoot)).toBe(before);
   });
 });
 

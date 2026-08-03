@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { cmdApproveReady, cmdCommit, cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
@@ -75,6 +75,14 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     'git --no-pager commit -m "sneaky"',
     'git --git-dir=.git commit -m "sneaky"',
     'git --git-dir .git commit -m "sneaky"',
+    // Recover/session-init/approve-ready are human-only landing paths for
+    // the ready-edge flip (finding 2) — an agent shelling out directly to
+    // pdlc-sync.mjs itself must be denied too, same chokepoint as raw git.
+    'node .pdlc/pdlc-sync.mjs recover',
+    'node .pdlc/pdlc-sync.mjs recover --json',
+    'node .pdlc/pdlc-sync.mjs session-init',
+    'node .pdlc/pdlc-sync.mjs session-init --json',
+    'node .pdlc/pdlc-sync.mjs approve-ready cross-product-adoption',
   ];
 
   it.each(deniedCommands)('denies: %s', (command) => {
@@ -92,6 +100,9 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     'git checkout main', // branch checkout (no "-- pathspec") stays open
     'ls -la',
     'node .pdlc/pdlc-sync.mjs status --json',
+    'node .pdlc/pdlc-sync.mjs commit --scope products/checkout --body "please recover this later"', // "recover" in unrelated prose must not false-positive
+    'node .pdlc/pdlc-sync.mjs push',
+    'node .pdlc/pdlc-sync.mjs tracker --json',
   ];
 
   it.each(allowedCommands)('allows: %s', (command) => {
@@ -138,6 +149,78 @@ describe('pdlc-sync: cmdTracker — self-committing get/set for sync.yaml\'s "tr
     const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
 
     const result = cmdTracker(repo.repoRoot, { set: 'not-a-valid-repo' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).toBe(before);
+  });
+});
+
+/** Temporarily forces process.stdin/stdout.isTTY to simulate (or not simulate) an interactive shell, restoring the original descriptors afterward. */
+function withTty<T>(value: boolean, fn: () => T): T {
+  const stdinDesc = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  const stdoutDesc = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
+  Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+  try {
+    return fn();
+  } finally {
+    if (stdinDesc) Object.defineProperty(process.stdin, 'isTTY', stdinDesc);
+    else delete (process.stdin as unknown as Record<string, unknown>).isTTY;
+    if (stdoutDesc) Object.defineProperty(process.stdout, 'isTTY', stdoutDesc);
+    else delete (process.stdout as unknown as Record<string, unknown>).isTTY;
+  }
+}
+
+describe('pdlc-sync: cmdApproveReady — the human-only landing path for the ready-edge flip (finding 2)', () => {
+  const specRel = 'products/checkout/specs/cross-product-adoption.md';
+
+  async function grillTheSpec(root: string) {
+    writeFile(root, specRel, readFile(root, specRel).replace('status: draft', 'status: grilled'));
+    const grill = await cmdCommit(root, { scope: 'products/checkout' });
+    expect(grill.ok, JSON.stringify(grill)).toBe(true);
+  }
+
+  it('refuses outside an interactive TTY — agent execute_command is always non-TTY, so it can never invoke this even without guardGit', async () => {
+    repo = makeSyncRepo();
+    await grillTheSpec(repo.repoRoot);
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = await withTty(false, () => cmdApproveReady(repo.repoRoot, 'cross-product-adoption'));
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/interactive terminal/);
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).toBe(before);
+  });
+
+  it('with an interactive TTY, lands only the named spec\'s ready flip, nothing else', async () => {
+    repo = makeSyncRepo();
+    await grillTheSpec(repo.repoRoot);
+    writeFile(repo.repoRoot, specRel, readFile(repo.repoRoot, specRel).replace('status: grilled', 'status: ready'));
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = await withTty(true, () => cmdApproveReady(repo.repoRoot, 'cross-product-adoption'));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.subject).toContain('spec cross-product-adoption');
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).not.toBe(before);
+    expect(readFile(repo.repoRoot, specRel)).toContain('status: ready');
+    const changedFiles = execFileSync('git', ['diff', '--name-only', `${before}..${after}`], { cwd: repo.repoRoot, encoding: 'utf8' })
+      .trim()
+      .split('\n');
+    expect(changedFiles).toEqual([specRel]);
+  });
+
+  it('refuses when there is no uncommitted ready flip for the given spec id, and leaves HEAD unchanged', async () => {
+    repo = makeSyncRepo();
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = await withTty(true, () => cmdApproveReady(repo.repoRoot, 'cross-product-adoption'));
     expect(result.ok).toBe(false);
     expect(result.state).toBe('refused');
 

@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { cmdCommit, cmdSessionInit } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { cmdCommit, cmdRecover, cmdSessionInit } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { runCheck } from '../repo-template/pdlc/okf-check.mjs';
 import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
@@ -93,7 +93,17 @@ const specRel = 'products/checkout/specs/cross-product-adoption.md';
 const sliceARel = 'products/checkout/backlog/cross-slice-locale.md';
 const sliceBRel = 'products/checkout/backlog/cross-slice-currency.md';
 
-/** Lands the fixture's cross-product-adoption Spec at status: ready via the human-only path (grilled by cmdCommit, ready by the PM's own edit + cmdSessionInit recover). */
+/**
+ * Lands the fixture's cross-product-adoption Spec at status: ready via the
+ * human-only path (grilled by cmdCommit, then the PM's own ready flip).
+ * Neither kb_commit (cmdCommit step 4b) nor recover/session-init's
+ * dirty+green auto-recover can land a ready flip (see
+ * pdlc-sync-commit.test.ts's ready-edge guard tests) — the only real path
+ * is pdlc-sync.mjs's `approve-ready <spec-id>` subcommand, gated on an
+ * interactive TTY that a vitest worker process never has. A direct git
+ * commit here stands in for that same human action, exactly the way a PM
+ * would land it by hand if they skipped the CLI convenience entirely.
+ */
 async function landReadySpec(root: string) {
   writeFile(root, specRel, readFile(root, specRel).replace('status: draft', 'status: grilled'));
   const grill = await cmdCommit(root, { scope: 'products/checkout' });
@@ -101,8 +111,8 @@ async function landReadySpec(root: string) {
   assertGreen(root);
 
   writeFile(root, specRel, readFile(root, specRel).replace('status: grilled', 'status: ready'));
-  const recover = await cmdSessionInit(root);
-  expect(recover.recovery).toBe('recovered');
+  execFileSync('git', ['add', '--', specRel], { cwd: root, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'pdlc(checkout): update spec cross-product-adoption'], { cwd: root, stdio: 'pipe' });
   assertGreen(root);
 }
 
@@ -330,10 +340,14 @@ describe('pm-backlog + pm-handoff loop: negative — a guarded ready-edge refusa
     expect(refused.state).toBe('refused');
     expect(headSha(root)).toBe(before);
 
-    // The working tree still carries the attempted edit (cmdCommit refused
-    // before ever staging/committing it), but HEAD — what pm-backlog's
-    // inbox grep actually reads over a clean checkout — never moved: this
-    // spec specifically never shows up as ready at HEAD.
+    // cmdCommit staged the mount (step 2) before the 4b guard refused it, but
+    // per finding 3 it unstages the mount again on refusal — nothing is left
+    // staged for a later recover pass to pick up. HEAD — what pm-backlog's
+    // inbox grep actually reads over a clean checkout — never moved either:
+    // this spec specifically never shows up as ready at HEAD.
+    const cachedOut = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' }).trim();
+    expect(cachedOut).toBe('');
+
     let specAtHeadIsReady = true;
     try {
       execFileSync('git', ['grep', '-q', '^status: ready', 'HEAD', '--', specRel], { cwd: root, stdio: 'pipe' });
@@ -341,5 +355,19 @@ describe('pm-backlog + pm-handoff loop: negative — a guarded ready-edge refusa
       specAtHeadIsReady = false;
     }
     expect(specAtHeadIsReady).toBe(false);
+
+    // Regression: the refused flip is still sitting dirty (unstaged) in the
+    // working tree. Neither cmdRecover nor cmdSessionInit's dirty+green
+    // auto-recover may sweep it into a commit on the next pass — both must
+    // refuse as needs-human, and HEAD must still not move.
+    const recover = await cmdRecover(root);
+    expect(recover.ok).toBe(false);
+    expect(recover.state).toBe('needs-human');
+    expect(headSha(root)).toBe(before);
+
+    const sessionInit = await cmdSessionInit(root);
+    expect(sessionInit.state).toBe('needs-human');
+    expect(headSha(root)).toBe(before);
+    expect(readFile(root, specRel)).toMatch(/status: ready/); // still dirty, untouched
   });
 });
