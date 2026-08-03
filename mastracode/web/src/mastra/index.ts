@@ -27,9 +27,16 @@
  * proxies API paths here instead.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
+import { resolveModel } from '@mastra/code-sdk/agents/model';
+import { TokenOptProcessor } from '../../../t0/src/token-opt/processor.js';
+import { tokenModeTool } from '../../../t0/src/tools/token-mode-tool.js';
+import { t0WorkflowTool } from '../../../t0/src/tools/workflow-tool.js';
+import { configureT0Runner, defaultTierModelId } from '../../../t0/src/workflows/runner.js';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
 import { buildAuthRoutes, createWebAuthGate, createWebAuthProvider, isWebAuthEnabled } from '../web/auth.js';
 import { buildLinearAgentTools } from '../web/linear/agent-tools.js';
@@ -103,6 +110,46 @@ if (redisUrl) {
   console.log(`[PubSub] REDIS_URL set — event bus on Redis Streams (${redisTarget}), cross-process leases enabled.`);
 }
 
+// t0-code distribution folding: with T0_CODE truthy, run the web surface as
+// t0-code — `.t0-code` config dir, the bundled harness (skills, slash
+// commands, harness instructions), the t0_workflow / t0_token_mode tools, and
+// the token-opt input processor — mirroring mastracode/t0/src/main.ts. The
+// harness dir is resolved from T0_HARNESS_DIR or the monorepo layout
+// (web dev/build runs with cwd = mastracode/web).
+const t0Enabled = ['1', 'true', 'yes', 'on'].includes((process.env.T0_CODE ?? '').trim().toLowerCase());
+// Candidates cover both cwds the entry runs under: mastracode/web (vite/tsc)
+// and mastracode/web/src/mastra (`mastra dev --dir src/mastra`).
+const t0HarnessDir =
+  process.env.T0_HARNESS_DIR ??
+  [resolve(process.cwd(), '../t0/harness'), resolve(process.cwd(), '../../../t0/harness')].find(existsSync) ??
+  resolve(process.cwd(), '../t0/harness');
+
+function buildT0MountExtras() {
+  if (!t0Enabled) return {};
+  if (!existsSync(t0HarnessDir)) {
+    console.warn(`[t0-code] harness dir not found at ${t0HarnessDir} — set T0_HARNESS_DIR. Running without harness.`);
+  }
+  const skillsDir = join(t0HarnessDir, 'skills');
+  const commandsDir = join(t0HarnessDir, 'commands');
+  const instructionsFile = join(t0HarnessDir, 'instructions.md');
+  const extraInstructions: string[] = [];
+  if (existsSync(instructionsFile)) {
+    const instructions = readFileSync(instructionsFile, 'utf8').trim();
+    if (instructions.length > 0) extraInstructions.push(instructions);
+  }
+  // Workflow subagent model tiers resolve through the SDK's auth-aware model
+  // resolution (lazy — invoked when a workflow subagent starts).
+  configureT0Runner({ resolveModel: tier => resolveModel(defaultTierModelId(tier)) });
+  console.log(`[t0-code] T0_CODE set — mounting the t0 harness from ${t0HarnessDir} (config dir .t0-code).`);
+  return {
+    configDir: '.t0-code',
+    extraSkillPaths: existsSync(skillsDir) ? [skillsDir] : [],
+    extraCommandPaths: existsSync(commandsDir) ? [commandsDir] : [],
+    extraInstructions,
+    extraInputProcessors: [new TokenOptProcessor()],
+  };
+}
+
 const webAuthEnabled = isWebAuthEnabled();
 
 const redirectUri = process.env.WORKOS_REDIRECT_URI ?? `${publicOrigin}/auth/callback`;
@@ -127,9 +174,11 @@ const prepared = await prepareAgentControllerMount({
   ...(process.env.APP_DATABASE_URL
     ? { storage: { backend: 'pg', connectionString: process.env.APP_DATABASE_URL } }
     : {}),
-  ...(githubReady || linearReady
+  ...buildT0MountExtras(),
+  ...(githubReady || linearReady || t0Enabled
     ? {
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => ({
+          ...(t0Enabled ? { [t0WorkflowTool.id]: t0WorkflowTool, [tokenModeTool.id]: tokenModeTool } : {}),
           ...(linearReady ? await buildLinearAgentTools({ requestContext }) : {}),
           ...(githubReady ? createGithubSubscriptionTools(requestContext) : {}),
         }),
