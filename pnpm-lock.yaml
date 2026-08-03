@@ -2142,10 +2142,26 @@ importers:
         version: 4.4.3
 
   mastracode/pdlc:
+    dependencies:
+      '@mastra/code-sdk':
+        specifier: workspace:^
+        version: link:../sdk
+      '@mastra/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      mastracode:
+        specifier: workspace:^
+        version: link:../tui
     devDependencies:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(patch_hash=78092cc873f6c3c61ff4846b4b326faa7db54bb3c1506c510614d708601e2b7f)(@microsoft/api-extractor@7.58.9(@types/node@22.19.15))(@swc/core@1.15.7(@swc/helpers@0.5.17))(jiti@2.7.0)(postcss@8.5.16)(tsx@4.22.4)(typescript@6.0.3)(yaml@2.9.0)
+      tsx:
+        specifier: 'catalog:'
+        version: 4.22.4
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

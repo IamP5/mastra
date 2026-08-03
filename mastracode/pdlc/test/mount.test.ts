@@ -1,0 +1,166 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { addProduct, scaffoldValueStream } from '../src/bootstrap/scaffold.js';
+import { findRepoRoot, resolveMounts, selectMount } from '../src/mount.js';
+
+const fixedOpts = {
+  author: { name: 'PM Test', email: 'pm@example.com' },
+  env: {
+    ...process.env,
+    GIT_AUTHOR_DATE: '2024-01-01T00:00:00Z',
+    GIT_COMMITTER_DATE: '2024-01-01T00:00:00Z',
+  },
+};
+
+let workDir: string;
+let repoRoot: string;
+
+beforeEach(() => {
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-mount-'));
+  const scaffolded = scaffoldValueStream(
+    {
+      streamName: 'Payments',
+      streamDesc: 'One value stream for every payments product.',
+      productName: 'Checkout',
+      productDesc: 'The checkout product.',
+      targetDir: path.join(workDir, 'payments'),
+    },
+    fixedOpts,
+  );
+  repoRoot = scaffolded.repoRoot;
+});
+
+afterEach(() => {
+  fs.rmSync(workDir, { recursive: true, force: true });
+});
+
+describe('findRepoRoot', () => {
+  it('finds the repo root from a deep cwd inside a product bundle', () => {
+    const deepDir = path.join(repoRoot, 'products', 'checkout', 'discoveries');
+    fs.mkdirSync(deepDir, { recursive: true });
+    expect(findRepoRoot(deepDir)).toBe(repoRoot);
+  });
+
+  it('finds the repo root from the root itself', () => {
+    expect(findRepoRoot(repoRoot)).toBe(repoRoot);
+  });
+
+  it('returns null outside a pdlc repo', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-outside-'));
+    try {
+      expect(findRepoRoot(outside)).toBeNull();
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveMounts', () => {
+  it('discovers the root bundle plus each product bundle', async () => {
+    addProduct(repoRoot, { productName: 'Billing', productDesc: 'The billing product.' }, fixedOpts);
+
+    const bundles = await resolveMounts(repoRoot);
+    const paths = bundles.map(b => b.path).sort();
+    expect(paths).toEqual(
+      [repoRoot, path.join(repoRoot, 'products', 'checkout'), path.join(repoRoot, 'products', 'billing')].sort(),
+    );
+
+    const root = bundles.find(b => b.path === repoRoot);
+    expect(root?.kind).toBe('stream');
+    const checkout = bundles.find(b => b.path === path.join(repoRoot, 'products', 'checkout'));
+    expect(checkout?.kind).toBe('product');
+  });
+
+  it('prefers the repo-committed okf-check.mjs over the bundled copy (committed checker is authoritative)', async () => {
+    const sentinelPath = path.join(repoRoot, 'products', '__sentinel-bundle__');
+    fs.writeFileSync(
+      path.join(repoRoot, '.pdlc', 'okf-check.mjs'),
+      `export function discoverBundles() { return ${JSON.stringify([sentinelPath])}; }\n`,
+    );
+
+    const bundles = await resolveMounts(repoRoot);
+    expect(bundles).toEqual([{ path: sentinelPath, kind: 'product' }]);
+  });
+
+  it('falls back to the bundled checker when the committed one is missing', async () => {
+    fs.rmSync(path.join(repoRoot, '.pdlc', 'okf-check.mjs'));
+
+    const bundles = await resolveMounts(repoRoot);
+    const paths = bundles.map(b => b.path).sort();
+    expect(paths).toEqual([repoRoot, path.join(repoRoot, 'products', 'checkout')].sort());
+  });
+
+  it('falls back to the bundled checker when the committed one fails to load', async () => {
+    fs.writeFileSync(path.join(repoRoot, '.pdlc', 'okf-check.mjs'), 'this is not valid javascript {{{');
+
+    const bundles = await resolveMounts(repoRoot);
+    const paths = bundles.map(b => b.path).sort();
+    expect(paths).toEqual([repoRoot, path.join(repoRoot, 'products', 'checkout')].sort());
+  });
+});
+
+describe('selectMount', () => {
+  it('picks the product bundle containing cwd', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+    ];
+    const mount = selectMount({ repoRoot, bundles, cwd: path.join(repoRoot, 'products', 'checkout', 'discoveries') });
+    expect(mount).toBe(path.join(repoRoot, 'products', 'checkout'));
+  });
+
+  it('picks the sole product bundle when cwd is at repo root and only one product exists', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+    ];
+    const mount = selectMount({ repoRoot, bundles, cwd: repoRoot });
+    expect(mount).toBe(path.join(repoRoot, 'products', 'checkout'));
+  });
+
+  it('falls back to repoRoot when multiple product bundles exist and cwd is at root', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+      { path: path.join(repoRoot, 'products', 'billing'), kind: 'product' as const },
+    ];
+    const mount = selectMount({ repoRoot, bundles, cwd: repoRoot });
+    expect(mount).toBe(repoRoot);
+  });
+
+  it('explicit --mount wins over cwd', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+      { path: path.join(repoRoot, 'products', 'billing'), kind: 'product' as const },
+    ];
+    const mount = selectMount({
+      repoRoot,
+      bundles,
+      cwd: path.join(repoRoot, 'products', 'checkout'),
+      mountArg: 'products/billing',
+    });
+    expect(mount).toBe(path.join(repoRoot, 'products', 'billing'));
+  });
+
+  it('explicit --mount "." selects the repo root', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+    ];
+    const mount = selectMount({ repoRoot, bundles, cwd: path.join(repoRoot, 'products', 'checkout'), mountArg: '.' });
+    expect(mount).toBe(repoRoot);
+  });
+
+  it('throws a listing error for an invalid --mount', () => {
+    const bundles = [
+      { path: repoRoot, kind: 'stream' as const },
+      { path: path.join(repoRoot, 'products', 'checkout'), kind: 'product' as const },
+    ];
+    expect(() => selectMount({ repoRoot, bundles, cwd: repoRoot, mountArg: 'products/does-not-exist' })).toThrow(
+      /not a discovered bundle.*products[/\\]checkout/s,
+    );
+  });
+});

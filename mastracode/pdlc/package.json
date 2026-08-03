@@ -4,13 +4,30 @@
   "description": "pdlc-studio: OKF schema registry, checker, and repo template for value-stream repos",
   "private": true,
   "type": "module",
+  "files": [
+    "dist",
+    "harness",
+    "repo-template"
+  ],
+  "bin": {
+    "pdlc": "./dist/cli.js"
+  },
   "scripts": {
+    "cli": "tsx src/main.ts",
     "check": "tsc --noEmit",
+    "build": "tsup --silent --config tsup.config.ts",
     "test": "vitest"
   },
   "license": "Apache-2.0",
+  "dependencies": {
+    "@mastra/code-sdk": "workspace:^",
+    "@mastra/core": "workspace:*",
+    "mastracode": "workspace:^"
+  },
   "devDependencies": {
     "@types/node": "22.20.1",
+    "tsup": "^8.5.1",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
