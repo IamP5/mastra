@@ -879,13 +879,29 @@ export function cmdTracker(root, { set } = {}) {
 // status
 // ---------------------------------------------------------------------------
 
+/**
+ * Local commits ahead of the upstream branch (`git rev-list --count
+ * @{u}..HEAD`), or `null` when there is no upstream to compare against (no
+ * remote configured yet, or the branch has never been pushed) — mirrors
+ * `tryPush`'s own "no-upstream" handling. Kept as a small helper so
+ * `cmdStatus` stays readable; not exported (git logic must stay confined to
+ * this script per issue 10 invariant 3, not reimplemented by callers).
+ */
+function countUnpushed(root) {
+  const out = gitOrNull(root, ['rev-list', '--count', '@{u}..HEAD']);
+  if (out === null) return null;
+  const parsed = parseInt(out.trim(), 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 export async function cmdStatus(root, { scope } = {}) {
   const okf = await loadOkf();
   const cached = readSyncStatus(root);
   const dirty = (gitOrNull(root, ['status', '--porcelain']) ?? '').trim() !== '';
   const findings = okf.runCheck(root, scope);
   const check = findings.some((f) => f.severity === 'error') ? 'red' : 'green';
-  return { ok: true, dirty, check, findings, cached };
+  const unpushed = countUnpushed(root);
+  return { ok: true, dirty, check, findings, cached, unpushed };
 }
 
 // ---------------------------------------------------------------------------
