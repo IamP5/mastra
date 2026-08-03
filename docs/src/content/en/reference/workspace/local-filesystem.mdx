@@ -67,6 +67,14 @@ const response = await agent.generate('List all files in the workspace')
     defaultValue: '[]',
   },
   {
+    name: 'readOnlyPaths',
+    type: 'string[]',
+    description:
+      'Additional directories that are readable but never writable, on top of `basePath` and `allowedPaths`. When empty (the default), write confinement matches `allowedPaths` exactly. When set, write operations (`writeFile`, `appendFile`, `deleteFile`, `mkdir`, `rmdir`, `copyFile` destination, `moveFile` source and destination) targeting a path outside `basePath` ∪ `allowedPaths` throw a `PermissionError`, even if that path is within `readOnlyPaths`.',
+    isOptional: true,
+    defaultValue: '[]',
+  },
+  {
     name: 'instructions',
     type: 'string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)',
     description:
@@ -117,6 +125,12 @@ const response = await agent.generate('List all files in the workspace')
     type: 'readonly string[]',
     description:
       'Current set of resolved allowed paths. These paths are permitted beyond basePath when containment is enabled.',
+  },
+  {
+    name: 'readOnlyPaths',
+    type: 'readonly string[]',
+    description:
+      'Current set of resolved read-only paths. These paths are readable but never writable, on top of basePath and allowedPaths.',
   },
 ]}
 />
@@ -170,6 +184,33 @@ filesystem.setAllowedPaths([])
     name: 'pathsOrUpdater',
     type: 'string[] | ((current: readonly string[]) => string[])',
     description: 'New allowed paths array or updater function receiving current paths',
+  },
+]}
+/>
+
+### `setReadOnlyPaths(pathsOrUpdater)`
+
+Update the read-only paths at runtime. Accepts a new paths array (replaces current) or an updater callback that receives the current paths and returns the new set. Paths in this set are readable but never writable, regardless of `allowedPaths`.
+
+```typescript
+// Set directly
+filesystem.setReadOnlyPaths(['/repo'])
+
+// Update with callback
+filesystem.setReadOnlyPaths(prev => [...prev, '/shared-docs'])
+
+// Clear all read-only paths (restores symmetric read/write confinement)
+filesystem.setReadOnlyPaths([])
+```
+
+**Parameters:**
+
+<PropertiesTable
+  content={[
+  {
+    name: 'pathsOrUpdater',
+    type: 'string[] | ((current: readonly string[]) => string[])',
+    description: 'New read-only paths array or updater function receiving current paths',
   },
 ]}
 />
@@ -588,6 +629,29 @@ const instructions = filesystem.getInstructions({ requestContext })
 **Returns:** `string`
 
 To override the default output, pass an `instructions` option to the constructor. See [constructor parameters](#constructor-parameters).
+
+## Write confinement with `readOnlyPaths`
+
+By default, the readable set and the writable set are the same: `basePath` ∪ `allowedPaths`. Setting `readOnlyPaths` splits them apart. The readable set grows to include `readOnlyPaths`, but the writable set stays `basePath` ∪ `allowedPaths`.
+
+Use this when an agent session needs repo-wide context but must only ever change files inside its own directory, for example a per-feature or per-product mount that can read the rest of the repository but not write into it:
+
+```typescript
+import { LocalFilesystem } from '@mastra/core/workspace'
+
+const filesystem = new LocalFilesystem({
+  basePath: './products/checkout',
+  readOnlyPaths: ['../..'], // repo root: readable, not writable
+})
+
+await filesystem.readFile('../billing/README.md') // succeeds
+await filesystem.writeFile('../billing/notes.md', 'x') // throws PermissionError
+await filesystem.writeFile('receipt.ts', 'x') // succeeds — inside basePath
+```
+
+Writes are checked with symlink resolution, so a symlink inside the writable set that points at a read-only path is refused rather than followed. `copyFile` only checks the destination (copying _from_ a read-only path is allowed); `moveFile` checks both the source and destination, since a move deletes the source.
+
+`readOnlyPaths` only confines the filesystem tools (`writeFile`, `appendFile`, `deleteFile`, `mkdir`, `rmdir`, `copyFile`, `moveFile`) and any workspace tool built on top of them. It doesn't restrict a sandbox's shell (`execute_command`), which can still write anywhere the OS process can reach — pair `readOnlyPaths` with sandbox-level or workflow-level guards if shell access is also exposed to the agent.
 
 ## Path resolution
 
