@@ -1053,6 +1053,189 @@ describe('LocalFilesystem', () => {
   });
 
   // ===========================================================================
+  // readOnlyPaths (write-down/read-up confinement)
+  // ===========================================================================
+  describe('readOnlyPaths', () => {
+    let repoDir: string;
+    let productADir: string;
+    let productBDir: string;
+
+    beforeEach(async () => {
+      // repo/products/a, repo/products/b, repo/stream.md
+      repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mastra-fs-readonly-'));
+      productADir = path.join(repoDir, 'products', 'a');
+      productBDir = path.join(repoDir, 'products', 'b');
+      await fs.mkdir(productADir, { recursive: true });
+      await fs.mkdir(productBDir, { recursive: true });
+      await fs.writeFile(path.join(repoDir, 'stream.md'), 'stream content');
+      await fs.writeFile(path.join(productBDir, 'x.md'), 'b content');
+    });
+
+    afterEach(async () => {
+      try {
+        await fs.rm(repoDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
+
+    it('reads repo-wide when basePath is nested inside a readOnlyPath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      const stream = await scoped.readFile('../../stream.md', { encoding: 'utf-8' });
+      expect(stream).toBe('stream content');
+
+      const bFile = await scoped.readFile('../b/x.md', { encoding: 'utf-8' });
+      expect(bFile).toBe('b content');
+    });
+
+    it('refuses writeFile into a sibling bundle outside basePath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.writeFile('../b/new.md', 'nope')).rejects.toThrow(PermissionError);
+      await expect(scoped.writeFile('../b/new.md', 'nope')).rejects.toThrow(/writable root/);
+    });
+
+    it('refuses appendFile into a sibling bundle outside basePath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.appendFile('../b/x.md', 'nope')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses deleteFile into a sibling bundle outside basePath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.deleteFile('../b/x.md')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses mkdir into a sibling bundle outside basePath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.mkdir('../b/newdir')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses rmdir into a sibling bundle outside basePath', async () => {
+      await fs.mkdir(path.join(productBDir, 'removable'));
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.rmdir('../b/removable')).rejects.toThrow(PermissionError);
+    });
+
+    it('allows writes inside basePath despite basePath nesting inside a readOnlyPath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await scoped.writeFile('own-file.md', 'mine');
+      const content = await fs.readFile(path.join(productADir, 'own-file.md'), 'utf-8');
+      expect(content).toBe('mine');
+    });
+
+    it('allows copyFile from a read-only region into basePath', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await scoped.copyFile('../b/x.md', 'copied.md');
+      const content = await fs.readFile(path.join(productADir, 'copied.md'), 'utf-8');
+      expect(content).toBe('b content');
+    });
+
+    it('refuses copyFile from basePath into a read-only region', async () => {
+      await fs.writeFile(path.join(productADir, 'own.md'), 'own content');
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.copyFile('own.md', '../b/own-copy.md')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses moveFile when the source is in a read-only region', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.moveFile('../b/x.md', 'moved.md')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses moveFile when the destination is in a read-only region', async () => {
+      await fs.writeFile(path.join(productADir, 'own.md'), 'own content');
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      await expect(scoped.moveFile('own.md', '../b/own-moved.md')).rejects.toThrow(PermissionError);
+    });
+
+    it('refuses a write through a symlink inside basePath targeting a read-only region', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+        readOnlyPaths: [repoDir],
+      });
+
+      const linkPath = path.join(productADir, 'escape-link');
+      await fs.symlink(productBDir, linkPath, 'dir');
+
+      await expect(scoped.writeFile('escape-link/via-symlink.md', 'nope')).rejects.toThrow(PermissionError);
+    });
+
+    it('leaves existing behavior untouched when readOnlyPaths is empty', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+      });
+
+      // Without readOnlyPaths, writes outside basePath still fail containment
+      // (not the new writable-root error) — legacy PermissionError semantics.
+      await expect(scoped.writeFile('../b/should-fail.md', 'nope')).rejects.toThrow(PermissionError);
+
+      // Writes inside basePath still succeed
+      await scoped.writeFile('inside.md', 'ok');
+      const content = await fs.readFile(path.join(productADir, 'inside.md'), 'utf-8');
+      expect(content).toBe('ok');
+    });
+
+    it('applies setReadOnlyPaths dynamically', async () => {
+      const scoped = new LocalFilesystem({
+        basePath: productADir,
+      });
+
+      // Before setReadOnlyPaths, ../b is outside containment entirely (no allowedPaths)
+      await expect(scoped.writeFile('../b/dynamic.md', 'nope')).rejects.toThrow(PermissionError);
+
+      scoped.setReadOnlyPaths([repoDir]);
+      expect(scoped.readOnlyPaths).toEqual([repoDir]);
+
+      // Now readable via readOnlyPaths, but still refused for writes
+      const content = await scoped.readFile('../b/x.md', { encoding: 'utf-8' });
+      expect(content).toBe('b content');
+      await expect(scoped.writeFile('../b/dynamic.md', 'nope')).rejects.toThrow(PermissionError);
+    });
+  });
+
+  // ===========================================================================
   // getInstructions with custom override
   // ===========================================================================
   describe('getInstructions with custom override', () => {

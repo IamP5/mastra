@@ -86,6 +86,33 @@ export interface LocalFilesystemOptions extends MastraFilesystemOptions {
    */
   allowedPaths?: string[];
   /**
+   * Additional directories that are readable but never writable, on top of
+   * `basePath` and `allowedPaths`.
+   *
+   * Relative paths resolve against `basePath`.
+   * Absolute and tilde paths are used as-is.
+   *
+   * When empty (the default), write confinement is byte-identical to legacy
+   * behavior: any path within `basePath` ∪ `allowedPaths` is writable.
+   *
+   * When non-empty, the writable set stays `basePath` ∪ `allowedPaths` while
+   * the readable set additionally includes `readOnlyPaths`. Write operations
+   * (`writeFile`, `appendFile`, `deleteFile`, `mkdir`, `rmdir`, `copyFile`
+   * destination, `moveFile` source and destination) targeting a path that
+   * resolves (after symlink resolution) outside the writable set throw a
+   * `PermissionError`.
+   *
+   * @example
+   * ```typescript
+   * new LocalFilesystem({
+   *   basePath: './products/checkout',
+   *   contained: true,
+   *   readOnlyPaths: ['../..'], // repo root — readable, not writable
+   * })
+   * ```
+   */
+  readOnlyPaths?: string[];
+  /**
    * Custom instructions that override the default instructions
    * returned by `getInstructions()`.
    *
@@ -142,6 +169,7 @@ export class LocalFilesystem extends MastraFilesystem {
   private readonly _basePath: string;
   private readonly _contained: boolean;
   private _allowedPaths: string[];
+  private _readOnlyPaths: string[];
   private readonly _instructionsOverride?: InstructionsOption;
 
   /**
@@ -193,6 +221,29 @@ export class LocalFilesystem extends MastraFilesystem {
     this._allowedPaths = newPaths.map(p => resolveToBasePath(this._basePath, p));
   }
 
+  /**
+   * Current set of resolved read-only paths.
+   * These paths are readable but never writable, on top of basePath/allowedPaths.
+   */
+  get readOnlyPaths(): readonly string[] {
+    return this._readOnlyPaths;
+  }
+
+  /**
+   * Update read-only paths. Accepts a direct array or an updater callback
+   * receiving the current paths (React setState pattern).
+   *
+   * @example
+   * ```typescript
+   * fs.setReadOnlyPaths(['../..']);
+   * fs.setReadOnlyPaths(prev => [...prev, '../shared-docs']);
+   * ```
+   */
+  setReadOnlyPaths(pathsOrUpdater: string[] | ((current: readonly string[]) => string[])): void {
+    const newPaths = typeof pathsOrUpdater === 'function' ? pathsOrUpdater(this._readOnlyPaths) : pathsOrUpdater;
+    this._readOnlyPaths = newPaths.map(p => resolveToBasePath(this._basePath, p));
+  }
+
   constructor(options: LocalFilesystemOptions) {
     super({ ...options, name: 'LocalFilesystem' });
     this.id = options.id ?? this.generateId();
@@ -200,6 +251,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this._contained = options.contained ?? true;
     this.readOnly = options.readOnly;
     this._allowedPaths = (options.allowedPaths ?? []).map(p => resolveToBasePath(this._basePath, p));
+    this._readOnlyPaths = (options.readOnlyPaths ?? []).map(p => resolveToBasePath(this._basePath, p));
     this._instructionsOverride = options.instructions;
   }
 
@@ -248,7 +300,7 @@ export class LocalFilesystem extends MastraFilesystem {
   }
 
   private _isWithinAnyRoot(absolutePath: string): boolean {
-    const roots = [this._basePath, ...this._allowedPaths];
+    const roots = [this._basePath, ...this._allowedPaths, ...this._readOnlyPaths];
     if (roots.some(root => this._isWithinRoot(absolutePath, root))) {
       return true;
     }
@@ -347,7 +399,7 @@ export class LocalFilesystem extends MastraFilesystem {
   private async assertPathContained(absolutePath: string): Promise<void> {
     if (!this._contained) return;
 
-    if (this._allowedPaths.some(root => this._isWithinRoot(absolutePath, root))) {
+    if ([...this._allowedPaths, ...this._readOnlyPaths].some(root => this._isWithinRoot(absolutePath, root))) {
       return;
     }
 
@@ -362,7 +414,7 @@ export class LocalFilesystem extends MastraFilesystem {
     }
 
     // Resolve real paths for roots, skipping any that don't exist
-    const roots = [this._basePath, ...this._allowedPaths];
+    const roots = [this._basePath, ...this._allowedPaths, ...this._readOnlyPaths];
     const rootReals: string[] = [];
     for (const root of roots) {
       try {
@@ -380,6 +432,34 @@ export class LocalFilesystem extends MastraFilesystem {
     if (!isWithinRoot) {
       throw new PermissionError(absolutePath, 'access');
     }
+  }
+
+  /**
+   * Verify that the resolved path falls within the writable set
+   * (`basePath` ∪ `allowedPaths`), not merely the readable set.
+   *
+   * No-op when `_readOnlyPaths` is empty — preserves byte-identical legacy
+   * behavior for filesystems that never opt into read-only paths. Resolves
+   * symlinks (via `_resolvePathForContainment`, which also handles
+   * not-yet-existing paths by walking up to the nearest existing ancestor)
+   * so a symlink inside the writable set pointing at a read-only region is
+   * refused rather than followed.
+   */
+  private async assertPathWritable(absolutePath: string, operation: string): Promise<void> {
+    if (this._readOnlyPaths.length === 0) return;
+
+    const writableRoots = [this._basePath, ...this._allowedPaths];
+    const resolvedPath = this._resolvePathForContainment(absolutePath) ?? absolutePath;
+    const isWritable = writableRoots.some(root => {
+      const resolvedRoot = this._resolvePathForContainment(root) ?? root;
+      return this._isWithinRoot(resolvedPath, resolvedRoot);
+    });
+    if (isWritable) return;
+
+    throw new PermissionError(
+      absolutePath,
+      `${operation} (path is readable but outside this session's writable root "${this._basePath}")`,
+    );
   }
 
   async readFile(inputPath: string, options?: ReadOptions): Promise<string | Buffer> {
@@ -414,6 +494,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.assertWritable('writeFile');
     const absolutePath = this.resolvePath(inputPath);
     await this.assertPathContained(absolutePath);
+    await this.assertPathWritable(absolutePath, 'writeFile');
 
     // When recursive is explicitly false, verify parent directory exists
     if (options?.recursive === false) {
@@ -473,6 +554,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.assertWritable('appendFile');
     const absolutePath = this.resolvePath(inputPath);
     await this.assertPathContained(absolutePath);
+    await this.assertPathWritable(absolutePath, 'appendFile');
     const dir = nodePath.dirname(absolutePath);
     await fs.mkdir(dir, { recursive: true });
     await fs.appendFile(absolutePath, this.toBuffer(content));
@@ -484,6 +566,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.assertWritable('deleteFile');
     const absolutePath = this.resolvePath(inputPath);
     await this.assertPathContained(absolutePath);
+    await this.assertPathWritable(absolutePath, 'deleteFile');
 
     try {
       const stats = await fs.stat(absolutePath);
@@ -511,6 +594,7 @@ export class LocalFilesystem extends MastraFilesystem {
     const destPath = this.resolvePath(dest);
     await this.assertPathContained(srcPath);
     await this.assertPathContained(destPath);
+    await this.assertPathWritable(destPath, 'copyFile');
 
     try {
       const stats = await fs.stat(srcPath);
@@ -580,6 +664,8 @@ export class LocalFilesystem extends MastraFilesystem {
     const destPath = this.resolvePath(dest);
     await this.assertPathContained(srcPath);
     await this.assertPathContained(destPath);
+    await this.assertPathWritable(srcPath, 'moveFile');
+    await this.assertPathWritable(destPath, 'moveFile');
 
     try {
       await fs.mkdir(nodePath.dirname(destPath), { recursive: true });
@@ -618,6 +704,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.assertWritable('mkdir');
     const absolutePath = this.resolvePath(inputPath);
     await this.assertPathContained(absolutePath);
+    await this.assertPathWritable(absolutePath, 'mkdir');
 
     try {
       await fs.mkdir(absolutePath, { recursive: options?.recursive ?? true });
@@ -643,6 +730,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.assertWritable('rmdir');
     const absolutePath = this.resolvePath(inputPath);
     await this.assertPathContained(absolutePath);
+    await this.assertPathWritable(absolutePath, 'rmdir');
 
     try {
       const stats = await fs.stat(absolutePath);
@@ -811,7 +899,12 @@ export class LocalFilesystem extends MastraFilesystem {
     // LocalFilesystem doesn't delete files on destroy
   }
 
-  getInfo(): FilesystemInfo<{ basePath: string; contained: boolean; allowedPaths?: string[] }> {
+  getInfo(): FilesystemInfo<{
+    basePath: string;
+    contained: boolean;
+    allowedPaths?: string[];
+    readOnlyPaths?: string[];
+  }> {
     return {
       id: this.id,
       name: this.name,
@@ -823,6 +916,7 @@ export class LocalFilesystem extends MastraFilesystem {
         basePath: this.basePath,
         contained: this._contained,
         ...(this._allowedPaths.length > 0 && { allowedPaths: [...this._allowedPaths] }),
+        ...(this._readOnlyPaths.length > 0 && { readOnlyPaths: [...this._readOnlyPaths] }),
       },
     };
   }
@@ -841,6 +935,10 @@ export class LocalFilesystem extends MastraFilesystem {
         );
       } else {
         parts.push('File access is restricted to this directory.');
+      }
+
+      if (this._readOnlyPaths.length > 0) {
+        parts.push(`The following paths are readable but not writable: ${this._readOnlyPaths.join(', ')}.`);
       }
     } else {
       parts.push('Containment is disabled, so any path on the host filesystem is accessible.');
