@@ -39,3 +39,24 @@ export function resolveInternalKbLink(currentDocPath: string, href: string): str
 
   return resolved.endsWith('.md') ? resolved : null;
 }
+
+/**
+ * Resolve a discovery's `path` (as returned by `GET /web/kb/discoveries`,
+ * always root-relative — the frontier CLI derives it against `process.cwd()`
+ * = repoRoot, regardless of `--scope`) down to the mount-relative path the
+ * `/kb/*` route and `useKbFile`/`useKbTree` expect (ticket 14, G10).
+ *
+ * A no-op when `mount` is the repo root itself (already mount-relative) or
+ * when `discoveryRootRelativePath` doesn't fall under `mount` (defensive —
+ * shouldn't happen since the route scopes the frontier call to `mount`).
+ */
+export function discoveryKbPath(discoveryRootRelativePath: string, mount: string, repoRoot: string): string {
+  if (mount === repoRoot) return discoveryRootRelativePath;
+  const prefix = mount.startsWith(repoRoot) ? mount.slice(repoRoot.length).replace(/^\/+/, '') : undefined;
+  if (!prefix) return discoveryRootRelativePath;
+  return discoveryRootRelativePath === prefix
+    ? ''
+    : discoveryRootRelativePath.startsWith(`${prefix}/`)
+      ? discoveryRootRelativePath.slice(prefix.length + 1)
+      : discoveryRootRelativePath;
+}

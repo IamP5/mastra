@@ -2,22 +2,15 @@ import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { BookOpen, Circle, LogOut, Settings } from 'lucide-react';
-import { Link } from 'react-router';
+import { Circle, LogOut, Settings } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 import { useApiConfig } from '../../shared/api/config';
 import { redirectToLogout, useWebAuth } from './domains/auth';
 import { ThreadList, useChatConnection, useChatTranscript } from './domains/chat';
 import { FactorySection } from './domains/factory';
-import {
-  ProductSwitcher,
-  ProjectSwitcher,
-  useActiveProjectContext,
-  UserSessionsSection,
-  WorkspacesSection,
-} from './domains/workspaces';
+import { ProjectSwitcher, useActiveProjectContext, UserSessionsSection, WorkspacesSection } from './domains/workspaces';
 import { useOverlays } from './lib/overlays';
-import { isPdlcEnabled } from './runtime-config';
 
 /**
  * Composition shell: each section owns its data through the domain contexts
@@ -29,8 +22,15 @@ import { isPdlcEnabled } from './runtime-config';
  * user's personal User Sessions; each worktree holds a single conversation, so
  * there is no nested thread list. Local projects (no worktrees) keep the flat
  * thread list.
+ *
+ * `sections` (ticket 14, G5) is the sidebar's extension point: a distribution
+ * mounts whatever it needs (pdlc-studio passes `<PdlcSidebarSections />`,
+ * `domains/kb/PdlcSidebarSections.tsx`) here instead of this file branching
+ * on a feature flag. The stock sidebar carries zero pdlc imports and zero
+ * `isPdlcEnabled()` calls — `sections` defaulting to `undefined` renders
+ * nothing, so the stock surface is unaffected by the fold either way.
  */
-export function Sidebar() {
+export function Sidebar({ sections }: { sections?: ReactNode } = {}) {
   const overlays = useOverlays();
   const { activeProject } = useActiveProjectContext();
   const open = overlays.isOpen('sidebar');
@@ -41,8 +41,7 @@ export function Sidebar() {
       className={`fixed inset-y-0 left-0 z-40 flex h-full w-[82vw] max-w-[300px] shrink-0 flex-col gap-4 border-r border-border1 bg-surface2 p-3 shadow-lg transition-transform duration-200 md:static md:z-auto md:w-full md:max-w-none md:translate-x-0 md:border-r-0 md:bg-transparent md:shadow-none ${open ? 'translate-x-0' : '-translate-x-full'}`}
     >
       <ProjectSwitcher />
-      {isPdlcEnabled() ? <ProductSwitcher /> : null}
-      {isPdlcEnabled() ? <KbLink /> : null}
+      {sections}
       {isGithubProject ? (
         <>
           <FactorySection>
@@ -55,23 +54,6 @@ export function Sidebar() {
       )}
       <SidebarFooter />
     </div>
-  );
-}
-
-/**
- * Minimal pdlc-studio-only nav link to the KB page (ticket 12). Deliberately
- * small and replaceable — the real G5 sidebar sections prop (grouped nav,
- * icons per section, etc.) belongs to ticket 14, not here.
- */
-function KbLink() {
-  return (
-    <Link
-      to="/kb"
-      className="flex h-9 items-center gap-2 rounded px-1.5 text-ui-sm text-icon4 no-underline hover:bg-surface2 hover:text-icon6"
-    >
-      <BookOpen size={15} />
-      Knowledge Base
-    </Link>
   );
 }
 

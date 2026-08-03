@@ -11,6 +11,7 @@ import { ChatHeader } from '../chat/components/ChatHeader';
 import { useActiveProjectContext } from '../workspaces/context/ActiveProjectProvider';
 import { selectedProductMount } from '../workspaces/services/projects';
 import { KbDocView } from './KbDocView';
+import { PdlcSidebarSections } from './PdlcSidebarSections';
 
 /**
  * Full-screen KB browser (ticket 12, G1/G2/G9): a tree nav column beside the
@@ -39,7 +40,7 @@ export function KbPage() {
 
   return (
     <ChatLayout
-      sidebar={<Sidebar />}
+      sidebar={<Sidebar sections={<PdlcSidebarSections />} />}
       header={<ChatHeader />}
       sidebarOpen={overlays.isOpen('sidebar')}
       onSidebarClose={() => overlays.close('sidebar')}

@@ -6,6 +6,7 @@ import { useOverlays } from '../../lib/overlays';
 import { getAppName } from '../../runtime-config';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout, FolderIcon } from '../../ui';
+import { PdlcSidebarSections } from '../kb';
 import type { Project } from '../workspaces';
 import { EmptyProjectState, useActiveProjectContext } from '../workspaces';
 import { deriveProjectPath } from '../workspaces/hooks/useWorkspaces';
@@ -22,7 +23,7 @@ export function NewPage() {
 
   return (
     <ChatLayout
-      sidebar={<Sidebar />}
+      sidebar={<Sidebar sections={<PdlcSidebarSections />} />}
       header={<ChatHeader />}
       sidebarOpen={overlays.isOpen('sidebar')}
       onSidebarClose={() => overlays.close('sidebar')}

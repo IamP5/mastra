@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { queryKeys } from '../../api/keys';
-import { kbFileUrl, kbTreeUrl } from '../use-kb';
+import { kbDiscoveriesUrl, kbFileUrl, kbTreeUrl } from '../use-kb';
 
 const REPO_ROOT = '/repo';
 const PRODUCT_A = '/repo/products/a';
@@ -67,5 +67,28 @@ describe('kb request URLs — mount scoping', () => {
 
   it('kbFileUrl changes when the selected product changes, same doc path', () => {
     expect(kbFileUrl(PRODUCT_A, 'index.md')).not.toBe(kbFileUrl(PRODUCT_B, 'index.md'));
+  });
+
+  it('kbDiscoveriesUrl omits `mount` when absent', () => {
+    expect(kbDiscoveriesUrl(undefined)).toBe('/web/kb/discoveries');
+  });
+
+  it('kbDiscoveriesUrl includes `mount` when a product is selected', () => {
+    expect(kbDiscoveriesUrl(PRODUCT_A)).toBe(`/web/kb/discoveries?mount=${encodeURIComponent(PRODUCT_A)}`);
+  });
+
+  it('kbDiscoveriesUrl changes when the selected product changes', () => {
+    expect(kbDiscoveriesUrl(PRODUCT_A)).not.toBe(kbDiscoveriesUrl(PRODUCT_B));
+  });
+});
+
+describe('kb query keys — discoveries/sync', () => {
+  it('kbDiscoveries keys differ across mounts', () => {
+    expect(queryKeys.kbDiscoveries(PRODUCT_A)).not.toEqual(queryKeys.kbDiscoveries(PRODUCT_B));
+    expect(queryKeys.kbDiscoveries(PRODUCT_A)).not.toEqual(queryKeys.kbDiscoveries(undefined));
+  });
+
+  it('kbSync key is stable (not mount-scoped)', () => {
+    expect(queryKeys.kbSync()).toEqual(queryKeys.kbSync());
   });
 });

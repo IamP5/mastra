@@ -359,4 +359,22 @@ describe('Sidebar', () => {
       expect(redirectToLogout).toHaveBeenCalledWith(TEST_BASE_URL);
     });
   });
+
+  // Ticket 14 (G5): the stock `<Sidebar />` — no `sections` prop — must carry
+  // zero pdlc content, with or without the fold enabled server-side. This
+  // suite never stubs `window.__MASTRACODE_CONFIG__`, so `isPdlcEnabled()`
+  // is already false; the real acceptance criterion is that `Sidebar.tsx`
+  // itself has no `isPdlcEnabled()` branch left to short-circuit around.
+  describe('without a sections prop', () => {
+    it('renders no pdlc content (Knowledge Base link, product switcher)', async () => {
+      seedProject();
+      useAuthHandler();
+      useAgentControllerHandlers();
+      renderSidebar();
+
+      await screen.findByText('First thread');
+      expect(screen.queryByText('Knowledge Base')).not.toBeInTheDocument();
+      expect(screen.queryByText('Product')).not.toBeInTheDocument();
+    });
+  });
 });

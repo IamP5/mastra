@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useOverlays } from '../../lib/overlays';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout } from '../../ui';
-import { KbSidePanel, useKbPanel } from '../kb';
+import { KbSidePanel, PdlcSidebarSections, useKbPanel } from '../kb';
 import { loadKbPanelLayout, saveKbPanelLayout } from '../kb/kb-panel-storage';
 import { EmptyProjectState, useActiveProjectContext } from '../workspaces';
 import { ChatHeader } from './components/ChatHeader';
@@ -24,7 +24,7 @@ export function ThreadPage() {
 
   return (
     <ChatLayout
-      sidebar={<Sidebar />}
+      sidebar={<Sidebar sections={<PdlcSidebarSections />} />}
       header={<ChatHeader />}
       sidebarOpen={overlays.isOpen('sidebar')}
       onSidebarClose={() => overlays.close('sidebar')}

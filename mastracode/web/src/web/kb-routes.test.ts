@@ -238,3 +238,142 @@ describe('KB path shape', () => {
     }
   });
 });
+
+// Ticket 14: /web/kb/discoveries and /web/kb/sync shell the repo's own
+// committed `.pdlc` scripts (never a bundled copy). These tests only cover
+// the wiring — scope-arg mapping, mount validation, missing-script and
+// crashed-script degradation — not the frontier/status logic itself, which
+// is already covered by pdlc's own test suite.
+async function writeStubScript(relPath: string, body: string): Promise<void> {
+  const abs = join(root, relPath);
+  await mkdir(join(abs, '..'), { recursive: true });
+  await writeFile(abs, body);
+}
+
+const okfCheckStub = {
+  ok: `
+const argv = process.argv.slice(2);
+const scopeIdx = argv.indexOf('--scope');
+const scope = scopeIdx !== -1 ? argv[scopeIdx + 1] : null;
+console.log(JSON.stringify([
+  { path: 'discovery/discovery.md', status: 'active', phase: 'framing', frontier: [], frontier_exhausted: false, refresh: null, scopeSeen: scope },
+]));
+`,
+  crash: `console.error('boom'); process.exit(1);`,
+  garbage: `console.log('not json');`,
+};
+
+const pdlcSyncStub = {
+  ok: `
+const argv = process.argv.slice(2);
+const scopeIdx = argv.indexOf('--scope');
+const scope = scopeIdx !== -1 ? argv[scopeIdx + 1] : null;
+console.log(JSON.stringify({ ok: true, dirty: false, check: 'green', findings: [], cached: null, unpushed: 0, scopeSeen: scope }));
+`,
+  crash: `console.error('boom'); process.exit(1);`,
+  garbage: `console.log('not json');`,
+};
+
+describe('GET /web/kb/discoveries', () => {
+  it('maps a non-repoRoot mount to a repoRoot-relative --scope', async () => {
+    const productDir = join(root, 'products', 'checkout');
+    await mkdir(productDir, { recursive: true });
+    await writeStubScript('.pdlc/okf-check.mjs', okfCheckStub.ok);
+    const app = buildApp(root, { mounts: [{ path: productDir, kind: 'product' }] });
+    const res = await app.request(`/web/kb/discoveries?mount=${encodeURIComponent(productDir)}`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body[0].scopeSeen).toBe('products/checkout');
+  });
+
+  it('omits --scope for repoRoot', async () => {
+    await writeStubScript('.pdlc/okf-check.mjs', okfCheckStub.ok);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/discoveries');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body[0].scopeSeen).toBeNull();
+  });
+
+  it('403s on an unknown mount before touching the script', async () => {
+    await writeStubScript('.pdlc/okf-check.mjs', okfCheckStub.ok);
+    const app = buildApp(root);
+    const res = await app.request(`/web/kb/discoveries?mount=${encodeURIComponent(outsideDir)}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('200s an empty array when the script is missing (repo not bootstrapped)', async () => {
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/discoveries');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+  });
+
+  it('fail-softs to 500 {error} on a nonzero exit', async () => {
+    await writeStubScript('.pdlc/okf-check.mjs', okfCheckStub.crash);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/discoveries');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('error');
+  });
+
+  it('fail-softs to 500 {error} on garbage stdout', async () => {
+    await writeStubScript('.pdlc/okf-check.mjs', okfCheckStub.garbage);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/discoveries');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('error');
+  });
+});
+
+describe('GET /web/kb/sync', () => {
+  it('maps a non-repoRoot mount to a repoRoot-relative --scope', async () => {
+    const productDir = join(root, 'products', 'checkout');
+    await mkdir(productDir, { recursive: true });
+    await writeStubScript('.pdlc/pdlc-sync.mjs', pdlcSyncStub.ok);
+    const app = buildApp(root, { mounts: [{ path: productDir, kind: 'product' }] });
+    const res = await app.request(`/web/kb/sync?mount=${encodeURIComponent(productDir)}`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.scopeSeen).toBe('products/checkout');
+  });
+
+  it('omits --scope for repoRoot', async () => {
+    await writeStubScript('.pdlc/pdlc-sync.mjs', pdlcSyncStub.ok);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/sync');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.scopeSeen).toBeNull();
+  });
+
+  it('403s on an unknown mount before touching the script', async () => {
+    await writeStubScript('.pdlc/pdlc-sync.mjs', pdlcSyncStub.ok);
+    const app = buildApp(root);
+    const res = await app.request(`/web/kb/sync?mount=${encodeURIComponent(outsideDir)}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('200s a null-ish payload when the script is missing (repo not bootstrapped)', async () => {
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/sync');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toBeNull();
+  });
+
+  it('fail-softs to 500 {error} on a nonzero exit', async () => {
+    await writeStubScript('.pdlc/pdlc-sync.mjs', pdlcSyncStub.crash);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/sync');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('error');
+  });
+
+  it('fail-softs to 500 {error} on garbage stdout', async () => {
+    await writeStubScript('.pdlc/pdlc-sync.mjs', pdlcSyncStub.garbage);
+    const app = buildApp(root);
+    const res = await app.request('/web/kb/sync');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toHaveProperty('error');
+  });
+});

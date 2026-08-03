@@ -1,10 +1,15 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 
 import { registerApiRoute } from '@mastra/core/server';
 import type { ApiRoute } from '@mastra/core/server';
 
 import { isWithinRoot, realPathWithinRoot } from './fs-routes.js';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Server-side knowledge-base browser: serves the markdown tree and file
@@ -53,6 +58,38 @@ export interface KbFile {
   content: string;
   /** ISO 8601 last-modified timestamp. */
   mtime: string;
+}
+
+/**
+ * One discovery's derived frontier/phase state, exactly as shelled out of
+ * `deriveDiscoveryState` (`.pdlc/okf-check.mjs frontier --json`). Declared
+ * structurally here rather than imported: `okf-check.mjs` is untyped JS and,
+ * per the `KbMount` comment above, this file must stay reachable from the
+ * stricter `src/web/ui` tsconfig program on its own.
+ */
+export interface KbDiscovery {
+  path: string;
+  status: string | null;
+  /** null for resolved/abandoned discoveries — phase is only derived for charting|active|parked. */
+  phase: string | null;
+  frontier: unknown[];
+  frontier_exhausted: boolean;
+  refresh: unknown;
+}
+
+/**
+ * Sync layer status, exactly as shelled out of `.pdlc/pdlc-sync.mjs status
+ * --json` (`cmdStatus`). `cached` is whatever `.pdlc/local/sync-status.json`
+ * last held (or `undefined`/`null` if it doesn't exist yet); `unpushed` is
+ * `null` when there is no upstream to compare against.
+ */
+export interface KbSyncStatus {
+  ok: boolean;
+  dirty: boolean;
+  check: 'red' | 'green';
+  findings: unknown[];
+  cached: unknown;
+  unpushed: number | null;
 }
 
 /**
@@ -212,6 +249,56 @@ export function buildKbRoutes(options: { repoRoot: string; mounts: KbMount[]; de
     return { ok: true, root: resolveRealRoot(mount) };
   }
 
+  // Discoveries/sync shell the repo's own COMMITTED `.pdlc` scripts (never a
+  // bundled copy — spec invariant 4: the repo checker is authoritative) with
+  // `cwd: repoRoot`, since both scripts use `process.cwd()` as their root and
+  // load sibling modules (okf-check.mjs) relative to themselves. The `mount`
+  // query param is validated against the same allowlist as tree/file
+  // (`resolveMountParam`) BEFORE it ever reaches `--scope`/`execFile` args —
+  // client input must never flow into execFile args unvalidated. Unlike
+  // `resolveRoot` above, this deliberately does NOT realpath the mount: the
+  // scope passed to the scripts must match `repoRoot`-relative paths the way
+  // the scripts themselves compute them, and comparing against the
+  // *configured* (pre-realpath) `repoRoot` is what makes `mount === repoRoot`
+  // correctly omit `--scope` for the repo-root case.
+  function resolveScope(mountParam: string | undefined): { ok: true; scope: string | undefined } | { ok: false } {
+    const mount = resolveMountParam(mountParam, { repoRoot, mounts, defaultMount });
+    if (mount === undefined) return { ok: false };
+    return { ok: true, scope: mount === repoRoot ? undefined : relative(repoRoot, mount) };
+  }
+
+  const PDLC_SCRIPT_TIMEOUT_MS = 10_000;
+
+  /**
+   * Shell `node <scriptRelPath> ...args` with `cwd: repoRoot`, parsing stdout
+   * as JSON. Fail-soft by design (this backs a poll loop the sidebar hits
+   * every 30s):
+   *   - script file missing entirely (repo not bootstrapped) -> `{ ok: true, missing: true }`
+   *   - script exits non-zero, times out, or emits non-JSON stdout -> `{ ok: false, error }`
+   */
+  async function runPdlcScript(
+    scriptRelPath: string,
+    args: string[],
+  ): Promise<{ ok: true; missing: true } | { ok: true; missing: false; json: unknown } | { ok: false; error: string }> {
+    const scriptAbsPath = join(repoRoot, scriptRelPath);
+    if (!existsSync(scriptAbsPath)) return { ok: true, missing: true };
+
+    try {
+      const { stdout } = await execFileAsync(process.execPath, [scriptAbsPath, ...args], {
+        cwd: repoRoot,
+        timeout: PDLC_SCRIPT_TIMEOUT_MS,
+      });
+      try {
+        return { ok: true, missing: false, json: JSON.parse(stdout) };
+      } catch {
+        return { ok: false, error: `${scriptRelPath}: produced non-JSON output` };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: `${scriptRelPath}: ${message}` };
+    }
+  }
+
   return [
     registerApiRoute('/web/kb/tree', {
       method: 'GET',
@@ -251,6 +338,38 @@ export function buildKbRoutes(options: { repoRoot: string; mounts: KbMount[]; de
           const message = error instanceof Error ? error.message : String(error);
           return c.json({ error: message }, 500);
         }
+      },
+    }),
+    registerApiRoute('/web/kb/discoveries', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const resolvedScope = resolveScope(c.req.query('mount'));
+        if (!resolvedScope.ok) return c.json({ error: 'Unknown mount' }, 403);
+        const { scope } = resolvedScope;
+
+        const result = await runPdlcScript('.pdlc/okf-check.mjs', [
+          'frontier',
+          '--json',
+          ...(scope ? ['--scope', scope] : []),
+        ]);
+        if (!result.ok) return c.json({ error: result.error }, 500);
+        if (result.missing) return c.json([] satisfies KbDiscovery[]);
+        return c.json(result.json);
+      },
+    }),
+    registerApiRoute('/web/kb/sync', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const resolvedScope = resolveScope(c.req.query('mount'));
+        if (!resolvedScope.ok) return c.json({ error: 'Unknown mount' }, 403);
+        const { scope } = resolvedScope;
+
+        const result = await runPdlcScript('.pdlc/pdlc-sync.mjs', ['status', '--json', ...(scope ? ['--scope', scope] : [])]);
+        if (!result.ok) return c.json({ error: result.error }, 500);
+        if (result.missing) return c.json(null);
+        return c.json(result.json);
       },
     }),
   ];

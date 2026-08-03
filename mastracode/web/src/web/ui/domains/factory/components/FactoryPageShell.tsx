@@ -6,6 +6,7 @@ import { useOverlays } from '../../../lib/overlays';
 import { Sidebar } from '../../../Sidebar';
 import { ChatLayout } from '../../../ui';
 import { ChatHeader } from '../../chat/components/ChatHeader';
+import { PdlcSidebarSections } from '../../kb';
 import { EmptyProjectState, useActiveProjectContext, useGithubStatusQuery } from '../../workspaces';
 import type { Project } from '../../workspaces';
 
@@ -37,7 +38,7 @@ export function FactoryPageShell({
 
   return (
     <ChatLayout
-      sidebar={<Sidebar />}
+      sidebar={<Sidebar sections={<PdlcSidebarSections />} />}
       header={<ChatHeader />}
       sidebarOpen={overlays.isOpen('sidebar')}
       onSidebarClose={() => overlays.close('sidebar')}

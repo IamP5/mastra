@@ -37,6 +37,8 @@ export const queryKeys = {
   // and refetches automatically — no manual invalidation needed by callers.
   kbTree: (mount: string | undefined) => ['kb-tree', mount ?? null] as const,
   kbFile: (mount: string | undefined, path: string | undefined) => ['kb-file', mount ?? null, path ?? null] as const,
+  kbDiscoveries: (mount: string | undefined) => ['kb-discoveries', mount ?? null] as const,
+  kbSync: () => ['kb-sync'] as const,
   agentControllerModels: (agentControllerId: string | undefined) =>
     ['agent-controller', agentControllerId ?? null, 'models'] as const,
   agentControllerModes: (agentControllerId: string | undefined) =>

@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../e2e/web-ui/msw-server';
 import { TEST_BASE_URL, renderHookWithProviders } from '../../../../e2e/web-ui/render';
-import { useKbFile, useKbTree } from '../use-kb';
+import { useKbDiscoveries, useKbFile, useKbSync, useKbTree } from '../use-kb';
 
 const TREE_URL = `${TEST_BASE_URL}/web/kb/tree`;
 const FILE_URL = `${TEST_BASE_URL}/web/kb/file`;
+const DISCOVERIES_URL = `${TEST_BASE_URL}/web/kb/discoveries`;
+const SYNC_URL = `${TEST_BASE_URL}/web/kb/sync`;
 
 describe('useKbTree', () => {
   it('fetches the whole tree in one request', async () => {
@@ -82,5 +84,55 @@ describe('useKbFile', () => {
     const { result } = renderHookWithProviders(() => useKbFile(undefined, '../outside.md'));
 
     await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe('useKbDiscoveries', () => {
+  it('fetches the discovery list', async () => {
+    server.use(
+      http.get(DISCOVERIES_URL, () =>
+        HttpResponse.json([
+          { path: 'discovery/discovery.md', status: 'active', phase: 'framing', frontier: [], frontier_exhausted: false, refresh: null },
+        ]),
+      ),
+    );
+
+    const { result } = renderHookWithProviders(() => useKbDiscoveries());
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toHaveLength(1);
+    expect(result.current.data?.[0]?.phase).toBe('framing');
+  });
+
+  it('surfaces an error on failure', async () => {
+    server.use(http.get(DISCOVERIES_URL, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
+
+    const { result } = renderHookWithProviders(() => useKbDiscoveries());
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe('useKbSync', () => {
+  it('fetches sync status', async () => {
+    server.use(
+      http.get(SYNC_URL, () =>
+        HttpResponse.json({ ok: true, dirty: false, check: 'green', findings: [], cached: null, unpushed: 0 }),
+      ),
+    );
+
+    const { result } = renderHookWithProviders(() => useKbSync());
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.check).toBe('green');
+  });
+
+  it('handles a null payload (script not bootstrapped yet)', async () => {
+    server.use(http.get(SYNC_URL, () => HttpResponse.json(null)));
+
+    const { result } = renderHookWithProviders(() => useKbSync());
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toBeNull();
   });
 });
