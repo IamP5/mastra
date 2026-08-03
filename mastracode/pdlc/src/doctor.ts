@@ -108,18 +108,28 @@ function readTextOrNull(absPath: string): string | null {
   }
 }
 
+/**
+ * `git status --porcelain -z` (NUL-separated) instead of the newline form:
+ * by default git quote-escapes non-ASCII/special paths in the newline form
+ * (`"\346\226\207\344\273\266.md"` for `文件.md`) unless `core.quotePath=false`
+ * is set — `-z` never quote-escapes, so paths come back byte-for-byte. Rename
+ * entries carry a second NUL-terminated field (the origin path, no status
+ * prefix of its own) instead of the newline form's `old -> new` — consumed
+ * and discarded here since only the destination path matters to callers.
+ */
 function gitStatusPorcelain(repoRoot: string, env: NodeJS.ProcessEnv): string[] {
-  const out = execFileSync('git', ['status', '--porcelain'], { cwd: repoRoot, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-  return out
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l !== '')
-    // porcelain lines are "XY <path>" (rename lines use "XY <old> -> <new>" — take the destination).
-    .map(l => {
-      const rest = l.slice(2).trim();
-      const arrow = rest.indexOf(' -> ');
-      return arrow === -1 ? rest : rest.slice(arrow + 4);
-    });
+  const out = execFileSync('git', ['status', '--porcelain', '-z'], { cwd: repoRoot, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  const tokens = out.split('\0').filter(t => t !== '');
+  const paths: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i]!;
+    const code = entry.slice(0, 2);
+    paths.push(entry.slice(3));
+    if (code[0] === 'R' || code[0] === 'C' || code[1] === 'R' || code[1] === 'C') {
+      i++; // skip the rename/copy origin-path field
+    }
+  }
+  return paths;
 }
 
 /** sha256 of the blob at HEAD for `relPath`, or `null` when the path doesn't exist at HEAD. */
@@ -301,7 +311,7 @@ export async function runDoctor(args: DoctorArgs, deps: DoctorDeps = {}): Promis
   emit('');
   emit('dist assets:');
   for (const asset of manifest.assets) {
-    const finding = await auditAsset(repoRoot, asset, env, deps);
+    const finding = await auditAsset(repoRoot, asset, env, deps, skew);
     assetFindings.push(finding.finding);
     if (finding.action) actionsTaken.push(finding.action);
     emit(`  ${finding.finding.path}: ${finding.finding.status} — ${finding.finding.detail}`);
@@ -315,9 +325,8 @@ export async function runDoctor(args: DoctorArgs, deps: DoctorDeps = {}): Promis
     emit(`A newer checker is available — ${skew.reason}`);
     const ok = await confirm(deps, `Update the checker to v${bundledCheckerVersion()} now? (y/N) `);
     if (ok) {
-      const applied = applyCheckerUpdate(repoRoot, env, deps);
-      actionsTaken.push(applied);
-      emit(`  ${applied}`);
+      const applied = applyCheckerUpdate(repoRoot, env, deps, skew, emit);
+      if (applied) actionsTaken.push(applied);
     } else {
       emit('  skipped — run `pdlc doctor` again when ready.');
     }
@@ -339,14 +348,14 @@ export async function runDoctor(args: DoctorArgs, deps: DoctorDeps = {}): Promis
     for (const f of checkerRun.findings) {
       emit(`  L${f.layer} ${f.severity} ${f.path} — ${f.msg}`);
     }
-    emit('  Recover any missing/wrong document yourself, e.g. `git checkout HEAD -- <path>`, then save with kb_commit.');
+    emit('  Ask the studio to restore the document from its last saved version, then save with kb_commit.');
   }
 
   // ---------------------------------------------------------------------
   // --fix-indexes — the sole content-touching auto-repair.
   // ---------------------------------------------------------------------
   if (args.fixIndexesDir) {
-    const applied = await applyFixIndexes(repoRoot, args.fixIndexesDir, env, deps, emit);
+    const applied = await applyFixIndexes(repoRoot, args.fixIndexesDir, env, deps, emit, skew);
     if (applied) actionsTaken.push(applied);
   }
 
@@ -379,6 +388,7 @@ async function auditAsset(
   asset: ManifestAsset,
   env: NodeJS.ProcessEnv,
   deps: DoctorDeps,
+  skew: SkewResult,
 ): Promise<{ finding: AssetFinding; action?: string }> {
   const absPath = path.join(repoRoot, asset.path);
   const onDiskSha = fs.existsSync(absPath) ? sha256File(absPath) : null;
@@ -392,6 +402,20 @@ async function auditAsset(
     // HEAD is pristine — the drift is working-tree-only (missing or
     // corrupted on disk). Safe to restore from HEAD.
     const missing = onDiskSha === null;
+
+    // Read-only skew (spec invariant 4, "read-only on unknown-newer schema"):
+    // never mutate, and never even offer to — this value stream needs a
+    // newer pdlc-studio before any write path (including this restore) runs.
+    if (skew.mode === 'read-only') {
+      return {
+        finding: {
+          path: asset.path,
+          status: 'restorable',
+          detail: `${missing ? 'missing' : 'corrupted'} — this value stream needs a newer pdlc-studio to restore it (read-only)`,
+        },
+      };
+    }
+
     const ok = await confirm(
       deps,
       `${missing ? 'Missing' : 'Corrupted'} tooling file "${asset.path}" — restore it from the last saved version? (y/N) `,
@@ -407,7 +431,7 @@ async function auditAsset(
       finding: {
         path: asset.path,
         status: 'restorable',
-        detail: `${missing ? 'missing' : 'corrupted'} — restorable with \`git checkout -- ${asset.path}\` (skipped)`,
+        detail: `${missing ? 'missing' : 'corrupted'} — restorable (skipped)`,
       },
     };
   }
@@ -419,12 +443,48 @@ async function auditAsset(
   };
 }
 
-function applyCheckerUpdate(repoRoot: string, env: NodeJS.ProcessEnv, deps: DoctorDeps): string {
-  const src = path.join(repoTemplateDir, 'pdlc', 'okf-check.mjs');
+/**
+ * Copies the bundled `.pdlc/okf-check.mjs` in and regenerates the manifest,
+ * one confirmed commit. Never called on read-only skew (the checker-update
+ * branch that calls this only runs for `skew.mode === 'checker-update-available'`,
+ * mutually exclusive with `read-only`) — the guard below is defense in depth
+ * so this function refuses on its own terms too, not only via its caller.
+ *
+ * Snapshots both files before touching them: a repo whose committed content
+ * the OLD checker accepted can be rejected by the NEW one (findings 4/6) —
+ * on a red gate this restores both files from the snapshot (mirrors
+ * `applyFixIndexes`'s own before/after revert) and reports a PM-language line
+ * instead of leaving a half-updated `.pdlc/` or throwing.
+ */
+function applyCheckerUpdate(
+  repoRoot: string,
+  env: NodeJS.ProcessEnv,
+  deps: DoctorDeps,
+  skew: SkewResult,
+  emit: (line: string) => void,
+): string | undefined {
+  if (skew.mode === 'read-only') {
+    emit('  this value stream needs a newer pdlc-studio — read-only.');
+    return undefined;
+  }
+
   const dest = path.join(repoRoot, '.pdlc', 'okf-check.mjs');
+  const manifestPath = path.join(repoRoot, '.pdlc', 'manifest.yaml');
+  const okfCheckBefore = fs.readFileSync(dest, 'utf8');
+  const manifestBefore = fs.readFileSync(manifestPath, 'utf8');
+
+  const src = path.join(repoTemplateDir, 'pdlc', 'okf-check.mjs');
   fs.copyFileSync(src, dest);
   writeManifest(repoRoot);
-  runGate(repoRoot, env);
+
+  try {
+    runGate(repoRoot, env);
+  } catch (err) {
+    fs.writeFileSync(dest, okfCheckBefore);
+    fs.writeFileSync(manifestPath, manifestBefore);
+    emit(`  the new checker rejected existing content — reverted. ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
 
   const author = resolveCommitAuthor(repoRoot, env);
   execFileSync('git', ['add', '--', '.pdlc/okf-check.mjs', '.pdlc/manifest.yaml'], { cwd: repoRoot, env, stdio: 'pipe' });
@@ -433,7 +493,9 @@ function applyCheckerUpdate(repoRoot: string, env: NodeJS.ProcessEnv, deps: Doct
     ['commit', '-m', `pdlc(stream): update tooling okf-check ${bundledCheckerVersion()}`],
     { cwd: repoRoot, env: buildCommitEnv(env, author), stdio: 'pipe' },
   );
-  return `updated .pdlc/okf-check.mjs to v${bundledCheckerVersion()}`;
+  const applied = `updated .pdlc/okf-check.mjs to v${bundledCheckerVersion()}`;
+  emit(`  ${applied}`);
+  return applied;
 }
 
 async function applyFixIndexes(
@@ -442,10 +504,15 @@ async function applyFixIndexes(
   env: NodeJS.ProcessEnv,
   deps: DoctorDeps,
   emit: (line: string) => void,
+  skew: SkewResult,
 ): Promise<string | undefined> {
   const dirAbs = path.isAbsolute(dirArg) ? dirArg : path.resolve(repoRoot, dirArg);
   const indexPath = path.join(dirAbs, 'index.md');
   emit('');
+  if (skew.mode === 'read-only') {
+    emit('--fix-indexes: this value stream needs a newer pdlc-studio — read-only.');
+    return undefined;
+  }
   if (!fs.existsSync(dirAbs) || !fs.existsSync(indexPath)) {
     emit(`--fix-indexes: "${dirArg}" has no index.md — nothing to regenerate.`);
     return undefined;

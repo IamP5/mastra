@@ -28,10 +28,14 @@ export interface BuildPdlcCreateOptionsArgs {
  *
  * Version skew (ticket 19, spec invariant 4): `assessSkew` reads the repo's
  * COMMITTED schema/checker (never this app's bundled copy in-process). A
- * `read-only` verdict forces `readOnlyPaths: [repoRoot]` regardless of
- * mount (the fs-layer hard guarantee — see `mastracode/sdk/src/agents/
- * workspace.ts:264`), adds an `extraInstructions` entry explaining why in
- * PM language, and hands `readOnly` to `buildKbTools` so kb_commit/
+ * `read-only` verdict forces `readOnlyPaths: [repoRoot]` AND
+ * `readOnly: true` regardless of mount — `readOnlyPaths` alone cannot revoke
+ * `basePath`'s own writability (`basePath` ∪ `allowedPaths` is always
+ * writable, `packages/core` `local-filesystem.ts`), so the whole-filesystem
+ * `readOnly` flag (`mastracode/sdk/src/agents/workspace.ts`,
+ * `LocalFilesystem`'s own `readOnly` option) is the actual fs-layer hard
+ * guarantee — adds an `extraInstructions` entry explaining why in PM
+ * language, and hands `readOnly` to `buildKbTools` so kb_commit/
  * kb_add_product/kb_share refuse instead of writing (kb_status still works).
  */
 export function buildPdlcCreateOptions({ repoRoot, mount }: BuildPdlcCreateOptionsArgs) {
@@ -61,6 +65,7 @@ export function buildPdlcCreateOptions({ repoRoot, mount }: BuildPdlcCreateOptio
     initialState: {
       projectPath: mount,
       readOnlyPaths: readOnly ? [repoRoot] : mount === repoRoot ? [] : [repoRoot],
+      readOnly: Boolean(readOnly),
     },
   };
 }

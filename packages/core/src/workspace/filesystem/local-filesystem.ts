@@ -162,7 +162,6 @@ export class LocalFilesystem extends MastraFilesystem {
   readonly id: string;
   readonly name = 'LocalFilesystem';
   readonly provider = 'local';
-  readonly readOnly?: boolean;
 
   status: ProviderStatus = 'pending';
 
@@ -170,7 +169,28 @@ export class LocalFilesystem extends MastraFilesystem {
   private readonly _contained: boolean;
   private _allowedPaths: string[];
   private _readOnlyPaths: string[];
+  private _readOnly?: boolean;
   private readonly _instructionsOverride?: InstructionsOption;
+
+  /**
+   * Whether ALL write operations to this filesystem are blocked, regardless
+   * of `readOnlyPaths` (which only carves out specific paths within an
+   * otherwise-writable basePath/allowedPaths set — see `readOnlyPaths`'s own
+   * doc comment). Read operations are still allowed.
+   */
+  get readOnly(): boolean | undefined {
+    return this._readOnly;
+  }
+
+  /**
+   * Flip whole-filesystem read-only on or off after construction — needed
+   * when a caller reuses an already-registered `LocalFilesystem` (e.g. a
+   * Workspace cached by id) and the write-confinement verdict for the new
+   * request differs from the one the instance was built with.
+   */
+  setReadOnly(value: boolean | undefined): void {
+    this._readOnly = value;
+  }
 
   /**
    * The absolute base path on disk where files are stored.
@@ -249,7 +269,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this.id = options.id ?? this.generateId();
     this._basePath = nodePath.resolve(expandTilde(options.basePath));
     this._contained = options.contained ?? true;
-    this.readOnly = options.readOnly;
+    this._readOnly = options.readOnly;
     this._allowedPaths = (options.allowedPaths ?? []).map(p => resolveToBasePath(this._basePath, p));
     this._readOnlyPaths = (options.readOnlyPaths ?? []).map(p => resolveToBasePath(this._basePath, p));
     this._instructionsOverride = options.instructions;

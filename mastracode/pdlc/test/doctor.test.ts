@@ -69,6 +69,15 @@ describe('runDoctor — dirty tree stops', () => {
     // Never touched — the dirty edit is exactly what the PM left behind.
     expect(fs.readFileSync(productMd, 'utf8')).toContain('dirty content.');
   });
+
+  it('detects a dirty non-ASCII-named untracked path (git status -z, not quote-escaped newline porcelain)', async () => {
+    fs.writeFileSync(path.join(repoRoot, '文件.md'), 'unsaved PM content\n');
+
+    const report = await runDoctor({ repoRoot }, { env: baseEnv, ask: async () => 'y' });
+    expect(report.stopped).toBe(true);
+    expect(report.stopReason).toBe('dirty-tree');
+    expect(report.lines.join('\n')).toContain('文件.md');
+  });
 });
 
 describe('runDoctor — restores a deleted/corrupted dist-owned asset', () => {
@@ -160,6 +169,148 @@ describe('runDoctor — --fix-indexes', () => {
     expect(git(repo.repoRoot, ['rev-parse', 'HEAD'])).not.toBe(headBefore);
     expect(git(repo.repoRoot, ['log', '-1', '--format=%s'])).toBe('pdlc(stream): update index outcomes');
     expect(git(repo.repoRoot, ['status', '--porcelain'])).toBe('');
+  });
+});
+
+describe('runDoctor — read-only skew gates every write path', () => {
+  it('min_app-newer repo with --fix-indexes set never regenerates or commits, even when asked yes', async () => {
+    const repo = makeSyncRepo();
+    try {
+      const typesYamlPath = path.join(repo.repoRoot, '.pdlc', 'schema', 'types.yaml');
+      const rawTypesYaml = fs.readFileSync(typesYamlPath, 'utf8');
+      fs.writeFileSync(typesYamlPath, rawTypesYaml.replace(/^min_app: .*$/m, 'min_app: "99.0.0"'));
+      git(repo.repoRoot, ['add', '--', '.pdlc/schema/types.yaml']);
+      execFileSync('git', ['commit', '-m', 'pdlc(stream): bump min_app for the test', '--no-verify'], {
+        cwd: repo.repoRoot,
+        env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+        stdio: 'pipe',
+      });
+
+      const outcomesIndex = path.join(repo.repoRoot, 'outcomes', 'index.md');
+      const staleIndex = '* [Stale bullet](./nope.md) - wrong\n';
+      fs.writeFileSync(outcomesIndex, staleIndex);
+      git(repo.repoRoot, ['add', '--', 'outcomes/index.md']);
+      execFileSync('git', ['commit', '-m', 'pdlc(stream): corrupt index for the test', '--no-verify'], {
+        cwd: repo.repoRoot,
+        env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+        stdio: 'pipe',
+      });
+
+      const headBefore = git(repo.repoRoot, ['rev-parse', 'HEAD']);
+      const report = await runDoctor({ repoRoot: repo.repoRoot, fixIndexesDir: 'outcomes' }, { env: baseEnv, ask: async () => 'y' });
+
+      expect(report.skew.mode).toBe('read-only');
+      expect(report.stopped).toBe(false);
+      expect(git(repo.repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+      expect(report.actionsTaken).toEqual([]);
+      expect(fs.readFileSync(outcomesIndex, 'utf8')).toBe(staleIndex);
+    } finally {
+      cleanupSyncRepo(repo);
+    }
+  });
+
+  it('a corrupted dist asset is reported restorable, never restored, on a read-only repo even when asked yes', async () => {
+    const typesYamlPath = path.join(repoRoot, '.pdlc', 'schema', 'types.yaml');
+    const rawTypesYaml = fs.readFileSync(typesYamlPath, 'utf8');
+    fs.writeFileSync(typesYamlPath, rawTypesYaml.replace(/^min_app: .*$/m, 'min_app: "99.0.0"'));
+    git(repoRoot, ['add', '--', '.pdlc/schema/types.yaml']);
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): bump min_app for the test', '--no-verify'], {
+      cwd: repoRoot,
+      env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+      stdio: 'pipe',
+    });
+
+    const assetPath = path.join(repoRoot, '.pdlc', 'hooks.json');
+    const original = fs.readFileSync(assetPath, 'utf8');
+    fs.writeFileSync(assetPath, '{ this is not valid json anymore');
+
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+    const report = await runDoctor({ repoRoot }, { env: baseEnv, ask: async () => 'y' });
+
+    expect(report.skew.mode).toBe('read-only');
+    expect(git(repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(report.actionsTaken).toEqual([]);
+    expect(fs.readFileSync(assetPath, 'utf8')).not.toBe(original);
+    const finding = report.assetFindings.find(f => f.path === '.pdlc/hooks.json');
+    expect(finding?.status).toBe('restorable');
+    expect(finding?.detail).not.toMatch(/git checkout/);
+  });
+});
+
+describe('runDoctor — pdlc doctor:342 PM vocabulary (no git commands surfaced to a PM audience)', () => {
+  it('the content-check recovery pointer never mentions git', async () => {
+    const productMd = path.join(repoRoot, 'products', 'checkout', 'product.md');
+    const broken = fs.readFileSync(productMd, 'utf8').replace(/^status: active$/m, '');
+    fs.writeFileSync(productMd, broken);
+    git(repoRoot, ['add', '--', 'products/checkout/product.md']);
+    execFileSync('git', ['commit', '-m', 'pdlc(product): drop status for the test', '--no-verify'], {
+      cwd: repoRoot,
+      env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+      stdio: 'pipe',
+    });
+
+    const report = await runDoctor({ repoRoot }, { env: baseEnv, ask: async () => 'y' });
+    expect(report.checkerFindings.length).toBeGreaterThan(0);
+    expect(report.lines.join('\n')).not.toMatch(/git checkout/);
+    expect(report.lines.join('\n')).toMatch(/kb_commit/);
+  });
+});
+
+describe('runDoctor — applyCheckerUpdate (findings 4/6)', () => {
+  function bumpCheckerVersionAndCommit(root: string, newVersion: string): void {
+    const okfCheckPath = path.join(root, '.pdlc', 'okf-check.mjs');
+    const raw = fs.readFileSync(okfCheckPath, 'utf8');
+    fs.writeFileSync(okfCheckPath, raw.replace(/export const CHECKER_VERSION = '[^']+'/, `export const CHECKER_VERSION = '${newVersion}'`));
+    git(root, ['add', '--', '.pdlc/okf-check.mjs']);
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): downgrade checker version for the test', '--no-verify'], {
+      cwd: root,
+      env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+      stdio: 'pipe',
+    });
+  }
+
+  it('an older committed CHECKER_VERSION with a green gate lands one commit', async () => {
+    bumpCheckerVersionAndCommit(repoRoot, '0.0.1');
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+
+    const report = await runDoctor({ repoRoot }, { env: baseEnv, ask: async () => 'y' });
+
+    expect(report.skew.mode).toBe('checker-update-available');
+    expect(git(repoRoot, ['rev-parse', 'HEAD'])).not.toBe(headBefore);
+    const commitsSince = git(repoRoot, ['rev-list', '--count', `${headBefore}..HEAD`]);
+    expect(commitsSince).toBe('1');
+    expect(git(repoRoot, ['log', '-1', '--format=%s'])).toMatch(/^pdlc\(stream\): update tooling okf-check /);
+    expect(git(repoRoot, ['status', '--porcelain'])).toBe('');
+    expect(report.actionsTaken.some(a => a.includes('okf-check.mjs'))).toBe(true);
+  });
+
+  it('an older committed CHECKER_VERSION with a red gate reverts both files, lands no commit, and never throws', async () => {
+    bumpCheckerVersionAndCommit(repoRoot, '0.0.1');
+
+    // Break repo content the (identical-logic) new checker will also flag red.
+    const productMd = path.join(repoRoot, 'products', 'checkout', 'product.md');
+    const broken = fs.readFileSync(productMd, 'utf8').replace(/^status: active$/m, '');
+    fs.writeFileSync(productMd, broken);
+    git(repoRoot, ['add', '--', 'products/checkout/product.md']);
+    execFileSync('git', ['commit', '-m', 'pdlc(product): drop status for the test', '--no-verify'], {
+      cwd: repoRoot,
+      env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+      stdio: 'pipe',
+    });
+
+    const okfCheckBefore = fs.readFileSync(path.join(repoRoot, '.pdlc', 'okf-check.mjs'), 'utf8');
+    const manifestBefore = fs.readFileSync(path.join(repoRoot, '.pdlc', 'manifest.yaml'), 'utf8');
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+
+    const report = await runDoctor({ repoRoot }, { env: baseEnv, ask: async () => 'y' });
+
+    expect(report.skew.mode).toBe('checker-update-available');
+    expect(git(repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(repoRoot, ['status', '--porcelain'])).toBe('');
+    expect(fs.readFileSync(path.join(repoRoot, '.pdlc', 'okf-check.mjs'), 'utf8')).toBe(okfCheckBefore);
+    expect(fs.readFileSync(path.join(repoRoot, '.pdlc', 'manifest.yaml'), 'utf8')).toBe(manifestBefore);
+    expect(report.actionsTaken.some(a => a.includes('okf-check.mjs'))).toBe(false);
+    expect(report.lines.join('\n')).toMatch(/reverted/);
   });
 });
 

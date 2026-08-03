@@ -262,6 +262,10 @@ export async function getDynamicWorkspace({
   const sandboxPaths = state?.sandboxAllowedPaths ?? [];
   const allowedPaths = [...skillPaths, ...DEFAULT_ALLOWED_PATHS, ...sandboxPaths.map((p: string) => path.resolve(p))];
   const readOnlyPaths = (state?.readOnlyPaths ?? []).map((p: string) => path.resolve(p));
+  // Whole-filesystem read-only (ticket 19 skew): unlike readOnlyPaths, this
+  // blocks writes into basePath itself — readOnlyPaths alone cannot revoke
+  // basePath's own writability (basePath ∪ allowedPaths is always writable).
+  const readOnly = Boolean(state?.readOnly);
 
   // All modes share the same workspace tool configuration.  Per-mode tool
   // visibility is enforced at LLM-call time via `availableTools` /
@@ -279,6 +283,7 @@ export async function getDynamicWorkspace({
   if (existing) {
     existing.filesystem.setAllowedPaths(allowedPaths);
     existing.filesystem.setReadOnlyPaths(readOnlyPaths);
+    existing.filesystem.setReadOnly(readOnly);
     existing.setToolsConfig(workspaceTools);
     return existing;
   }
@@ -299,6 +304,7 @@ export async function getDynamicWorkspace({
       basePath: projectPath,
       allowedPaths,
       readOnlyPaths,
+      readOnly,
     }),
     sandbox: new LocalSandbox({
       workingDirectory: projectPath,

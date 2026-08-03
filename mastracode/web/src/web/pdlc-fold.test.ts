@@ -164,6 +164,7 @@ describe('resolvePdlcFold — read-only wiring (ticket 19)', () => {
     vi.stubEnv('PDLC_MOUNT', '.');
     const fold = await resolvePdlcFold();
     expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([]);
+    expect(fold!.mountExtras.initialState.readOnly).toBe(false);
     expect(fold!.runtimeConfig.pdlc.readOnly).toBeUndefined();
   });
 
@@ -175,6 +176,10 @@ describe('resolvePdlcFold — read-only wiring (ticket 19)', () => {
 
     const fold = await resolvePdlcFold();
     expect(fold!.mountExtras.initialState.readOnlyPaths).toEqual([repoRoot]);
+    // The fs-layer hard guarantee: readOnlyPaths alone cannot revoke
+    // basePath's own writability at the root mount — readOnly: true is what
+    // actually blocks writes (mastracode/sdk/src/agents/workspace.ts).
+    expect(fold!.mountExtras.initialState.readOnly).toBe(true);
     expect(fold!.runtimeConfig.pdlc.readOnly?.reason).toBeTruthy();
     expect(fold!.mountExtras.extraInstructions.some(entry => /read-only/i.test(entry))).toBe(true);
   });

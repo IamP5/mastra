@@ -54,6 +54,15 @@ export interface MastraCodeState {
   }>;
   sandboxAllowedPaths: string[];
   readOnlyPaths?: string[];
+  /**
+   * Whole-filesystem read-only (write-down/read-up confinement's other half,
+   * ticket 19 skew read-only): unlike `readOnlyPaths` (which carves out
+   * specific paths within an otherwise-writable basePath/allowedPaths set —
+   * see `LocalFilesystem`'s own doc comment), this blocks EVERY write into
+   * the mount, including basePath itself. Set from a skew verdict, not by
+   * the agent.
+   */
+  readOnly?: boolean;
   pluginSkillPaths: string[];
   pluginCommandPaths: string[];
   pluginInstructions: string[];
@@ -148,6 +157,10 @@ export const stateSchema = z.object({
   // Paths readable but not writable by this session (write-down/read-up confinement,
   // e.g. a PM session mounted on a product bundle with the repo root as read-only)
   readOnlyPaths: z.array(z.string()).default([]),
+  // Whole-filesystem read-only — blocks every write into the mount, including
+  // basePath itself (set from a version-skew verdict, e.g. ticket 19's pdlc
+  // read-only mode; readOnlyPaths alone cannot revoke basePath writability).
+  readOnly: z.boolean().default(false),
   // Asset directories contributed by active plugins.
   pluginSkillPaths: z.array(z.string()).default([]),
   pluginCommandPaths: z.array(z.string()).default([]),

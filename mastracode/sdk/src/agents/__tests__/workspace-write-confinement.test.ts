@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestContext } from '@mastra/core/request-context';
-import { PermissionError, createWorkspaceTools } from '@mastra/core/workspace';
+import { PermissionError, WorkspaceReadOnlyError, createWorkspaceTools } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MC_TOOLS } from '../../tool-names.js';
@@ -142,6 +142,80 @@ describe('getDynamicWorkspace write confinement', () => {
     await workspace.filesystem!.writeFile('products/b/from-gpm.md', 'gpm write');
     const written = await fs.readFile(path.join(productBDir, 'from-gpm.md'), 'utf-8');
     expect(written).toBe('gpm write');
+  });
+});
+
+// =============================================================================
+// Whole-filesystem `readOnly` (ticket 19 skew read-only): unlike
+// readOnlyPaths, this must block writes into basePath itself — the defect
+// readOnlyPaths alone can't fix (basePath ∪ allowedPaths is always writable).
+// =============================================================================
+describe('getDynamicWorkspace readOnly (skew read-only)', () => {
+  let repoDir: string;
+  let productADir: string;
+
+  beforeEach(async () => {
+    repoDir = await mkFixtureDir();
+    productADir = path.join(repoDir, 'products', 'a');
+    await fs.mkdir(productADir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('root-mount: readOnly blocks writes into basePath even with no readOnlyPaths set', async () => {
+    const requestContext = buildRequestContext({
+      projectPath: repoDir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: true,
+    });
+
+    const workspace = await getDynamicWorkspace({ requestContext });
+    await expect(workspace.filesystem!.writeFile('own.md', 'nope')).rejects.toThrow(WorkspaceReadOnlyError);
+  });
+
+  it('product-mount: readOnly blocks writes into the mount itself, not just the repo root', async () => {
+    const requestContext = buildRequestContext({
+      projectPath: productADir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [repoDir],
+      readOnly: true,
+    });
+
+    const workspace = await getDynamicWorkspace({ requestContext });
+    await expect(workspace.filesystem!.writeFile('own.md', 'nope')).rejects.toThrow(WorkspaceReadOnlyError);
+  });
+
+  it('updates readOnly on workspace reuse (same projectPath, different session)', async () => {
+    const reg = createWorkspaceRegistry();
+    const resolve = async (state: Record<string, unknown>) => {
+      const ws = await getDynamicWorkspace({ requestContext: buildRequestContext(state), mastra: reg as any });
+      reg.register(ws as { id: string });
+      return ws;
+    };
+
+    const firstWorkspace = await resolve({
+      projectPath: productADir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: false,
+    });
+    await firstWorkspace.filesystem!.writeFile('own.md', 'mine');
+
+    const secondWorkspace = await resolve({
+      projectPath: productADir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: true,
+    });
+
+    // Same projectPath => same workspaceId => reuse branch runs and must be
+    // the exact same instance, with setReadOnly called so a later session on
+    // the same mount isn't left with the earlier writable verdict.
+    expect(secondWorkspace).toBe(firstWorkspace);
+    await expect(secondWorkspace.filesystem!.writeFile('own2.md', 'nope')).rejects.toThrow(WorkspaceReadOnlyError);
   });
 });
 

@@ -48,12 +48,14 @@ describe('buildPdlcCreateOptions', () => {
     const options = buildPdlcCreateOptions({ repoRoot, mount: productMount });
     expect(options.initialState.projectPath).toBe(productMount);
     expect(options.initialState.readOnlyPaths).toEqual([repoRoot]);
+    expect(options.initialState.readOnly).toBe(false);
   });
 
   it('root mount: readOnlyPaths is empty, projectPath is repoRoot', () => {
     const options = buildPdlcCreateOptions({ repoRoot, mount: repoRoot });
     expect(options.initialState.projectPath).toBe(repoRoot);
     expect(options.initialState.readOnlyPaths).toEqual([]);
+    expect(options.initialState.readOnly).toBe(false);
   });
 
   it('includes the bundled harness paths', () => {
@@ -88,6 +90,10 @@ describe('buildPdlcCreateOptions — read-only wiring (ticket 19)', () => {
 
     const options = buildPdlcCreateOptions({ repoRoot, mount: repoRoot });
     expect(options.initialState.readOnlyPaths).toEqual([repoRoot]);
+    // The fs-layer hard guarantee: readOnlyPaths alone cannot revoke
+    // basePath's own writability at the root mount (basePath ∪ allowedPaths
+    // is always writable) — readOnly: true is what actually blocks writes.
+    expect(options.initialState.readOnly).toBe(true);
     expect(options.extraInstructions.some(entry => /read-only/i.test(entry))).toBe(true);
   });
 

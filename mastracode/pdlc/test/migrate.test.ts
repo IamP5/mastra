@@ -155,6 +155,41 @@ describe('runMigrate — red-abort restores a clean tree', () => {
   });
 });
 
+describe('runMigrate — restore handles non-ASCII paths (git status -z, not quote-escaped newline porcelain)', () => {
+  it('a step that writes an untracked non-ASCII-named file, then breaks the checker, is fully reverted', async () => {
+    const dir = path.join(migrationsDir, '001-to-2');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'migrate.md'), '# 001-to-2\n\nA test migration step.\n');
+    fs.writeFileSync(
+      path.join(dir, 'rewrite.mjs'),
+      [
+        "import fs from 'node:fs';",
+        "fs.writeFileSync('文件.md', 'temp file with a non-ASCII name\\n');",
+        "const p = 'products/checkout/product.md';",
+        "fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/^status: active$/m, ''));",
+        '',
+      ].join('\n'),
+    );
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+
+    const result = await runMigrate({ repoRoot }, { env: baseEnv, migrationsDir, isTTY: true, ask: async () => 'migrate' });
+
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('aborted');
+    expect(result.stepsApplied).toEqual([]);
+    expect(git(repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(repoRoot, ['status', '--porcelain'])).toBe('');
+    // The untracked non-ASCII-named file must actually be gone — with the
+    // newline `--porcelain` form, git quote-escapes this filename by default
+    // and the old path-parsing would silently fail to delete it (or delete
+    // the wrong path), leaving `git status` dirty.
+    expect(fs.existsSync(path.join(repoRoot, '文件.md'))).toBe(false);
+
+    const typesYaml = fs.readFileSync(path.join(repoRoot, '.pdlc', 'schema', 'types.yaml'), 'utf8');
+    expect(typesYaml).toMatch(/^schema_version: 1$/m);
+  });
+});
+
 describe('runMigrate — nothing to migrate', () => {
   it('reports ok with no steps applied when no shipped step is ahead of the repo', async () => {
     const result = await runMigrate({ repoRoot }, { env: baseEnv, migrationsDir, isTTY: true, ask: async () => 'migrate' });

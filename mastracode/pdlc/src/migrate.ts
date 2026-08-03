@@ -252,11 +252,13 @@ async function applyStep({ repoRoot, step, fromSchemaVersion, env, print, ask }:
     // Run the NEW committed checker — red aborts the whole command.
     const gate = runCommittedGate(repoRoot, env);
     if (!gate.green) {
-      restoreFromGitStatus(repoRoot, env);
+      const restoreError = tryRestoreFromGitStatus(repoRoot, env);
       return {
         ok: false,
         applied: false,
-        reason: `migrating to schema ${step.toSchemaVersion} left the content check red — restored the previous state:\n${gate.output}`,
+        reason: restoreError
+          ? `migrating to schema ${step.toSchemaVersion} left the content check red, AND the automatic recovery failed — the repo may be left partially migrated, restore it manually with git before retrying: ${restoreError}\n${gate.output}`
+          : `migrating to schema ${step.toSchemaVersion} left the content check red — restored the previous state:\n${gate.output}`,
       };
     }
 
@@ -270,14 +272,21 @@ async function applyStep({ repoRoot, step, fromSchemaVersion, env, print, ask }:
 
     return { ok: true, applied: true };
   } catch (err) {
-    restoreFromGitStatus(repoRoot, env);
-    return { ok: false, applied: false, reason: err instanceof Error ? err.message : String(err) };
+    const reason = err instanceof Error ? err.message : String(err);
+    const restoreError = tryRestoreFromGitStatus(repoRoot, env);
+    return {
+      ok: false,
+      applied: false,
+      reason: restoreError
+        ? `${reason}\nAlso failed to restore the working tree automatically — the repo may be left partially migrated, restore it manually with git: ${restoreError}`
+        : reason,
+    };
   }
 }
 
 /**
  * Restores exactly what a failed step touched, computed from `git status
- * --porcelain` itself rather than a manual touch-list — a step's
+ * --porcelain -z` itself rather than a manual touch-list — a step's
  * `rewrite.mjs` can write anywhere in the repo, so this is the only way to
  * catch every path it actually changed. The tree was guaranteed clean at
  * precondition time and nothing here has been `git add`ed yet (add+commit
@@ -285,19 +294,32 @@ async function applyStep({ repoRoot, step, fromSchemaVersion, env, print, ask }:
  * tracked modification/deletion (restore with `git checkout --`) or a
  * brand-new untracked path (delete it) — never a blanket `git
  * reset`/`stash`/`clean`.
+ *
+ * `-z` (NUL-separated), not the newline `--porcelain` form: git
+ * quote-escapes non-ASCII/special filenames in the newline form by default
+ * (e.g. `文件.md` becomes `"\346\226\207\344\273\266.md"`) unless
+ * `core.quotePath=false` is set, which would silently mis-restore/mis-delete
+ * such a path. `-z` never quote-escapes. Rename/copy entries carry a second
+ * NUL-terminated field (the origin path, no status prefix of its own)
+ * instead of the newline form's `old -> new` — consumed and discarded here
+ * since restoring the destination path is what matters.
  */
 function restoreFromGitStatus(repoRoot: string, env: NodeJS.ProcessEnv): void {
-  const out = execFileSync('git', ['status', '--porcelain'], { cwd: repoRoot, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  const out = execFileSync('git', ['status', '--porcelain', '-z'], { cwd: repoRoot, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  const tokens = out.split('\0').filter(t => t !== '');
   const trackedToRestore: string[] = [];
   const untrackedToDelete: string[] = [];
-  for (const raw of out.split('\n')) {
-    if (raw.trim() === '') continue;
-    const code = raw.slice(0, 2);
-    const rel = raw.slice(3).trim();
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i]!;
+    const code = entry.slice(0, 2);
+    const rel = entry.slice(3);
     if (code === '??') {
       untrackedToDelete.push(rel);
     } else {
       trackedToRestore.push(rel);
+      if (code[0] === 'R' || code[0] === 'C' || code[1] === 'R' || code[1] === 'C') {
+        i++; // skip the rename/copy origin-path field
+      }
     }
   }
   if (trackedToRestore.length > 0) {
@@ -305,5 +327,20 @@ function restoreFromGitStatus(repoRoot: string, env: NodeJS.ProcessEnv): void {
   }
   for (const rel of untrackedToDelete) {
     fs.rmSync(path.join(repoRoot, rel), { recursive: true, force: true });
+  }
+}
+
+/**
+ * `restoreFromGitStatus`, but never throws — a failed step already leaves
+ * the operator with a red-gate/exception reason; if the recovery ITSELF then
+ * throws (e.g. a `git checkout` failure), that must surface as part of the
+ * abort reason, not crash the process outright.
+ */
+function tryRestoreFromGitStatus(repoRoot: string, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    restoreFromGitStatus(repoRoot, env);
+    return undefined;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
 }

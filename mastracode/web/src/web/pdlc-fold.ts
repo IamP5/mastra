@@ -44,7 +44,14 @@ export interface PdlcRuntimeConfig {
     activeMount: string;
     onboarded: boolean;
     appName: 'pdlc-studio';
-    /** Set when `assessSkew` (ticket 19) put this repo in read-only mode — the SPA banners it. */
+    /**
+     * Set when `assessSkew` (ticket 19) put this repo in read-only mode.
+     * Injected into `window.__MASTRACODE_CONFIG__` for the SPA to read, but
+     * as of this ticket nothing in the SPA consumes it yet (no banner, no
+     * input disabling) — the fs-layer `readOnly` on `initialState` above is
+     * what actually blocks writes; this field is only the wiring for a
+     * future UI affordance.
+     */
     readOnly?: { reason: string };
   };
 }
@@ -59,7 +66,7 @@ export interface PdlcFold {
     extraInstructions: string[];
     extraInputProcessors: [PdlcDirtyTreeProcessor];
     subagents: ReturnType<typeof buildPdlcSubagents>;
-    initialState: { projectPath: string; readOnlyPaths: string[] };
+    initialState: { projectPath: string; readOnlyPaths: string[]; readOnly: boolean };
   };
   /** kb_status / kb_commit / kb_add_product — merged into the entry's single `extraTools` function. */
   kbTools: ReturnType<typeof buildKbTools>;
@@ -145,6 +152,12 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
       initialState: {
         projectPath: activeMount,
         readOnlyPaths: readOnly ? [repoRoot] : activeMount === repoRoot ? [] : [repoRoot],
+        // Whole-filesystem read-only (ticket 19) — readOnlyPaths alone cannot
+        // revoke basePath's own writability (basePath ∪ allowedPaths is
+        // always writable, packages/core local-filesystem.ts), so this flag
+        // is the actual fs-layer hard guarantee (mastracode/sdk/src/agents/
+        // workspace.ts threads it into LocalFilesystem's own readOnly option).
+        readOnly: Boolean(readOnly),
       },
     },
     kbTools: buildKbTools({ repoRoot, mount: activeMount, readOnly }),
