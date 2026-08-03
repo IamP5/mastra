@@ -14,6 +14,10 @@ on:
         description: 'Run the self-contained (file: pnpm-override) install step'
         type: boolean
         default: false
+      build_release:
+        description: 'Also build the GitHub Release tarball (scripts/build-release.mjs, ticket 18)'
+        type: boolean
+        default: false
   push:
     branches: [pdlc-phase-1]
     paths:
@@ -65,5 +69,25 @@ jobs:
         with:
           name: pdlc-studio-server
           path: mastracode/pdlc/server/
+          retention-days: 7
+          if-no-files-found: error
+
+      # ticket 18 §A — the installer's actual publish channel. Only runs on
+      # manual dispatch with the input set: build-release.mjs builds its own
+      # dist/ (tsup) and re-runs build-server.mjs for server/ (redundant with
+      # the step above when self_contained differs, but correct and simple),
+      # then vendor-packs the unpublished workspace closure — unproven
+      # outside a clean environment, see the ticket's risk notes.
+      - name: Build the release tarball
+        if: ${{ inputs.build_release == true }}
+        working-directory: mastracode/pdlc
+        run: node scripts/build-release.mjs
+
+      - name: Upload release tarball artifact
+        if: ${{ inputs.build_release == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdlc-studio-release
+          path: mastracode/pdlc/release/*.tar.gz
           retention-days: 7
           if-no-files-found: error
