@@ -289,6 +289,60 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
     expect(headSha(repo.repoRoot)).toBe(before);
   });
+
+  it('the gate refuses a git-mv-renamed discovery directory whose opportunity was re-pointed (rename bypass), and HEAD is unchanged', async () => {
+    repo = makeSyncRepo();
+    const before = headSha(repo.repoRoot);
+
+    execFileSync(
+      'git',
+      ['mv', 'products/checkout/discoveries/competitor-tracking', 'products/checkout/discoveries/competitor-tracking-renamed'],
+      { cwd: repo.repoRoot },
+    );
+
+    const newDiscoveryMd = 'products/checkout/discoveries/competitor-tracking-renamed/discovery.md';
+    writeFile(
+      repo.repoRoot,
+      newDiscoveryMd,
+      readFile(repo.repoRoot, newDiscoveryMd).replace(
+        'opportunity: ../../opportunities/competitor-blindness.md',
+        'opportunity: ../../../../opportunities/root-opp.md',
+      ),
+    );
+    // Fix up every referring link so the only violation is the opportunity re-point itself.
+    writeFile(
+      repo.repoRoot,
+      'products/checkout/discoveries/index.md',
+      readFile(repo.repoRoot, 'products/checkout/discoveries/index.md').replace(
+        './competitor-tracking/discovery.md',
+        './competitor-tracking-renamed/discovery.md',
+      ),
+    );
+    writeFile(
+      repo.repoRoot,
+      'products/checkout/specs/benchmark-sweeps.md',
+      readFile(repo.repoRoot, 'products/checkout/specs/benchmark-sweeps.md')
+        .replace('../discoveries/competitor-tracking/discovery.md', '../discoveries/competitor-tracking-renamed/discovery.md')
+        .replace(
+          '../discoveries/competitor-tracking/solutions/01-scheduled-sweep.md',
+          '../discoveries/competitor-tracking-renamed/solutions/01-scheduled-sweep.md',
+        ),
+    );
+    writeFile(
+      repo.repoRoot,
+      'products/checkout/specs/cross-product-adoption.md',
+      readFile(repo.repoRoot, 'products/checkout/specs/cross-product-adoption.md').replace(
+        '../discoveries/competitor-tracking/solutions/01-scheduled-sweep.md',
+        '../discoveries/competitor-tracking-renamed/solutions/01-scheduled-sweep.md',
+      ),
+    );
+
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('needs-you');
+    expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
 });
 
 describe('pdlc-sync: cmdRecover — standalone entry mirroring session-init step 3', () => {

@@ -334,6 +334,80 @@ describe('okf-check: L2 opportunity-link immutability (Discovery.opportunity)', 
     expect(errors.some((f: any) => /opportunity link is a discovery's identity/.test(f.msg))).toBe(false);
   });
 
+  // Renaming the discovery's directory and re-pointing `opportunity:` in the
+  // same or a later step is the "rename bypass" of the immutability rule:
+  // without `--follow` (and staged-rename resolution), `creatingCommitOf`
+  // would see the renamed path as brand new (no creating commit yet) and
+  // silently wave the re-point through.
+  function renameCompetitorTrackingAndRepoint(dir: string) {
+    execFileSync(
+      'git',
+      ['mv', 'products/checkout/discoveries/competitor-tracking', 'products/checkout/discoveries/competitor-tracking-renamed'],
+      { cwd: dir },
+    );
+    const newDiscoveryMd = path.join(dir, 'products/checkout/discoveries/competitor-tracking-renamed/discovery.md');
+    fs.writeFileSync(
+      newDiscoveryMd,
+      fs
+        .readFileSync(newDiscoveryMd, 'utf8')
+        .replace('opportunity: ../../opportunities/competitor-blindness.md', 'opportunity: ../../../../opportunities/root-opp.md'),
+    );
+    // Fix up every referring link so the only violation left is the
+    // opportunity re-point itself.
+    const discoveriesIndex = path.join(dir, 'products/checkout/discoveries/index.md');
+    fs.writeFileSync(
+      discoveriesIndex,
+      fs.readFileSync(discoveriesIndex, 'utf8').replace('./competitor-tracking/discovery.md', './competitor-tracking-renamed/discovery.md'),
+    );
+    const benchmarkSweeps = path.join(dir, 'products/checkout/specs/benchmark-sweeps.md');
+    fs.writeFileSync(
+      benchmarkSweeps,
+      fs
+        .readFileSync(benchmarkSweeps, 'utf8')
+        .replace('../discoveries/competitor-tracking/discovery.md', '../discoveries/competitor-tracking-renamed/discovery.md')
+        .replace(
+          '../discoveries/competitor-tracking/solutions/01-scheduled-sweep.md',
+          '../discoveries/competitor-tracking-renamed/solutions/01-scheduled-sweep.md',
+        ),
+    );
+    const crossProductAdoption = path.join(dir, 'products/checkout/specs/cross-product-adoption.md');
+    fs.writeFileSync(
+      crossProductAdoption,
+      fs
+        .readFileSync(crossProductAdoption, 'utf8')
+        .replace(
+          '../discoveries/competitor-tracking/solutions/01-scheduled-sweep.md',
+          '../discoveries/competitor-tracking-renamed/solutions/01-scheduled-sweep.md',
+        ),
+    );
+  }
+
+  it('errors when a rename+re-point already landed as a prior commit (creatingCommitOf --follow)', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      renameCompetitorTrackingAndRepoint(dir);
+      execFileSync('git', ['add', '-A'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'rename discovery dir and re-point opportunity'], { cwd: dir });
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => f.layer === 2 && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+  });
+
+  it('errors when the rename is only staged (not yet committed) alongside the re-point', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      // git mv stages the rename; the frontmatter/link edits above are left
+      // as uncommitted working-tree changes. --follow alone cannot see a
+      // staged-only rename — this exercises the `git diff --cached -M`
+      // staged-rename resolution.
+      renameCompetitorTrackingAndRepoint(dir);
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => f.layer === 2 && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+  });
+
   it('skips uncommitted new discoveries (no creating commit yet)', () => {
     corrupt((dir) => {
       initGit(dir);

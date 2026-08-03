@@ -346,23 +346,69 @@ function fileHasMultipleCommits(root, absPath) {
   }
 }
 
-/** The commit hash that first added absPath, or null if it has no creating commit (uncommitted/new). */
+/**
+ * The commit hash that first added absPath, and the path it carried at that commit — which may
+ * differ from absPath's current path if the doc's directory was renamed afterward. Returns
+ * `{ commit: null, originalRelPath: null }` if it has no creating commit (uncommitted/new).
+ *
+ * Uses `--follow` so a doc whose directory was renamed in an earlier commit still resolves to its
+ * true original add-commit rather than the rename commit, and `--name-status` to recover the path
+ * as it existed at that commit — `frontmatterAtCommit` must read *that* path, not the current one,
+ * or `git show` 404s (the current path didn't exist yet at a pre-rename commit).
+ */
 function creatingCommitOf(root, absPath) {
   try {
     const relPath = toPosix(path.relative(root, absPath));
-    const out = execFileSync('git', ['log', '--diff-filter=A', '--format=%H', '--', relPath], {
+    const out = execFileSync(
+      'git',
+      ['log', '--follow', '--diff-filter=A', '--name-status', '--format=%x01%H', '--', relPath],
+      { cwd: root, stdio: 'pipe' },
+    ).toString();
+    const blocks = out.split('\x01').filter((b) => b.trim() !== '');
+    if (blocks.length === 0) return { commit: null, originalRelPath: null };
+    // Oldest add is the last block in `git log` order.
+    const lines = blocks[blocks.length - 1].split('\n').filter((l) => l.trim() !== '');
+    const commit = lines[0];
+    const statusLine = lines.find((l) => /^A\t/.test(l));
+    const originalRelPath = statusLine ? toPosix(statusLine.split('\t').slice(1).join('\t')) : relPath;
+    return { commit, originalRelPath };
+  } catch {
+    return { commit: null, originalRelPath: null };
+  }
+}
+
+/** Map of newPath -> oldPath for renames reported by `git diff <diffArgs> -M --name-status` from `root`. */
+function renameMapFromDiff(root, diffArgs) {
+  const map = new Map();
+  try {
+    const out = execFileSync('git', ['diff', ...diffArgs, '-M', '--name-status'], {
       cwd: root,
       stdio: 'pipe',
-    })
-      .toString()
-      .trim();
-    if (out === '') return null;
-    // Oldest commit is last in `git log` order.
-    const hashes = out.split('\n');
-    return hashes[hashes.length - 1];
+    }).toString();
+    for (const line of out.split('\n')) {
+      if (!line) continue;
+      const parts = line.split('\t');
+      if (parts[0] && parts[0].startsWith('R') && parts.length >= 3) {
+        map.set(toPosix(parts[2]), toPosix(parts[1]));
+      }
+    }
   } catch {
-    return null;
+    // not a git repo, or no diff available — treat as no renames.
   }
+  return map;
+}
+
+/**
+ * `--follow` cannot see a rename that is only staged (or only in the working tree, unstaged).
+ * Resolve relPath (posix, relative to root) through a staged rename first, then an unstaged one,
+ * to the pre-rename relPath it was renamed from. Returns null if relPath is not a rename target.
+ */
+function resolveRenameOldPath(root, relPath) {
+  const staged = renameMapFromDiff(root, ['--cached']);
+  if (staged.has(relPath)) return staged.get(relPath);
+  const unstaged = renameMapFromDiff(root, ['HEAD']);
+  if (unstaged.has(relPath)) return unstaged.get(relPath);
+  return null;
 }
 
 /** frontmatter of absPath as it existed at `commit`, or null if unreadable. */
@@ -603,9 +649,17 @@ export function checkL2(root, docs, registry, bundles, inScope) {
       // whole-doc warning below). Uncommitted new discoveries have no
       // creating commit and are skipped by construction.
       if (gitOk) {
-        const creatingCommit = creatingCommitOf(root, doc.absPath);
+        const relPath = toPosix(path.relative(root, doc.absPath));
+        // `--follow` alone cannot see a rename that is only staged (or only
+        // in the working tree, unstaged) — resolve it ourselves first so
+        // `creatingCommitOf` still walks from the doc's true current-or-
+        // staged identity.
+        const oldRelPath = resolveRenameOldPath(root, relPath);
+        const lookupAbsPath = oldRelPath ? path.join(root, oldRelPath) : doc.absPath;
+        const { commit: creatingCommit, originalRelPath } = creatingCommitOf(root, lookupAbsPath);
         if (creatingCommit) {
-          const originalFm = frontmatterAtCommit(root, doc.absPath, creatingCommit);
+          const originalAbsPath = originalRelPath ? path.join(root, originalRelPath) : lookupAbsPath;
+          const originalFm = frontmatterAtCommit(root, originalAbsPath, creatingCommit);
           if (originalFm && !isEmptyValue(originalFm.opportunity) && originalFm.opportunity !== fm.opportunity) {
             findings.push(
               finding(
