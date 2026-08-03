@@ -86,16 +86,13 @@ describe('repo-template assembly', () => {
     assemble(tmpDir, { ...tokens, __SCHEMA_VERSION__: '1' });
     const files = collectAllFiles(tmpDir).map((f) => path.relative(tmpDir, f));
     const forbidden = files.filter(
-      (f) =>
-        /README|CONTRIBUTING|LICENSE/i.test(f) ||
-        f.endsWith('log.md') ||
-        f.endsWith('schema.md') ||
-        f === 'hooks.json' ||
-        f === '.pdlc/hooks.json' ||
-        f === '.pdlc/pdlc-sync.mjs',
+      (f) => /README|CONTRIBUTING|LICENSE/i.test(f) || f.endsWith('log.md') || f.endsWith('schema.md'),
     );
     expect(forbidden).toEqual([]);
     expect(fs.existsSync(path.join(tmpDir, '.pdlc/migrations'))).toBe(false);
+    // ticket 06: the git-sync script and its hooks config are real shipped assets now.
+    expect(files).toContain('.pdlc/pdlc-sync.mjs');
+    expect(files).toContain('.pdlc/hooks.json');
   });
 
   it('renames dot.-prefixed masters to real dotfiles and leaks no dot. names', () => {

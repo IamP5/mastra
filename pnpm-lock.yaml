@@ -2152,6 +2152,9 @@ importers:
       mastracode:
         specifier: workspace:^
         version: link:../tui
+      zod:
+        specifier: ^4.3.6
+        version: 4.4.3
     devDependencies:
       '@types/node':
         specifier: 22.19.15

@@ -64,7 +64,7 @@ function sha256(text: string): string {
 }
 
 describe('scaffoldValueStream — golden repo', () => {
-  it('produces the exact 12-file skeleton, checker-green, one commit, clean tree', () => {
+  it('produces the exact 14-file skeleton, checker-green, one commit, clean tree', () => {
     const target = path.join(workDir, 'payments');
     const { repoRoot } = scaffoldValueStream({ ...fixedAnswers, targetDir: target }, fixedOpts);
     expect(repoRoot).toBe(target);
@@ -72,6 +72,8 @@ describe('scaffoldValueStream — golden repo', () => {
     const okfCheckSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'okf-check.mjs'), 'utf8');
     const syncYamlSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'sync.yaml'), 'utf8');
     const sessionInitSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'hooks', 'session-init.sh'), 'utf8');
+    const pdlcSyncSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'pdlc-sync.mjs'), 'utf8');
+    const hooksJsonSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'hooks.json'), 'utf8');
     const typesYamlSrc = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'schema', 'types.yaml'), 'utf8');
     const gitignoreSrc = fs.readFileSync(path.join(repoTemplateDir, 'value-stream', 'dot.gitignore'), 'utf8');
     const gitattributesSrc = fs.readFileSync(path.join(repoTemplateDir, 'value-stream', 'dot.gitattributes'), 'utf8');
@@ -94,6 +96,8 @@ describe('scaffoldValueStream — golden repo', () => {
         'The checkout product.\n',
       '.pdlc/schema/types.yaml': typesYamlSrc,
       '.pdlc/okf-check.mjs': okfCheckSrc,
+      '.pdlc/pdlc-sync.mjs': pdlcSyncSrc,
+      '.pdlc/hooks.json': hooksJsonSrc,
       '.pdlc/sync.yaml': syncYamlSrc,
       '.pdlc/hooks/session-init.sh': sessionInitSrc,
       '.gitignore': gitignoreSrc,
@@ -105,6 +109,8 @@ describe('scaffoldValueStream — golden repo', () => {
         'schema_version: 1\n' +
         'assets:\n' +
         `  - { path: .pdlc/okf-check.mjs, sha256: ${sha256(okfCheckSrc)} }\n` +
+        `  - { path: .pdlc/pdlc-sync.mjs, sha256: ${sha256(pdlcSyncSrc)} }\n` +
+        `  - { path: .pdlc/hooks.json, sha256: ${sha256(hooksJsonSrc)} }\n` +
         `  - { path: .pdlc/hooks/session-init.sh, sha256: ${sha256(sessionInitSrc)} }\n`,
     };
 

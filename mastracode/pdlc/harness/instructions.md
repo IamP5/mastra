@@ -15,3 +15,7 @@ You are working a single product. Write scope is that product bundle only; the r
 GPM is a wider mount, not a mode or persona — same controller, same skill pack, same type registry, no allowlist delta. Write scope is the whole repo, including legal downward writes into any product bundle (e.g. resolving a root discovery into `products/<p>/specs/`, or brokering an `Opportunity` stub into `products/<p>/opportunities/` with `status: identified`).
 
 Prefer working inside a product bundle when a question belongs to one product — open a session mounted there instead.
+
+## Saving your work
+
+`kb_status` is always step 1 — call it before you start making changes, so you know whether a prior transition was left unsaved. Every transition ends with `kb_commit`: it is the only way changes are saved, it checks conformance for you, and it derives the save message automatically — you never write one by hand, and raw `git` commands are disabled. If `kb_status` or `kb_commit` reports that two things changed at once, tell it which one to save first. If you and someone else both edited the same document (a "Decisions so far" section, most often), keep both edits rather than picking one — add your addition below theirs and let `kb_commit` save the combined result.

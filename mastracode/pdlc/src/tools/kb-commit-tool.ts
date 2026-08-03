@@ -1,0 +1,77 @@
+/**
+ * `kb_commit` — the transaction boundary (issue 10 §2). Shells to
+ * `pdlc-sync.mjs commit`, which runs the okf-check gate in-process and
+ * derives the full commit message; this tool never derives grammar itself
+ * and never lands a commit outside that subprocess. Translates the typed
+ * JSON result into PM vocabulary (*saved / shared / needs you*).
+ */
+import { createTool } from '@mastra/core/tools';
+import { z } from 'zod';
+
+import { findingsToPmLines, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
+
+export const kbCommitOutputSchema = z.looseObject({
+  state: z.string(),
+  message: z.string(),
+  details: z.array(z.string()).optional(),
+});
+
+export function translateCommit(result: Record<string, unknown>): { state: string; message: string; details?: string[] } {
+  if (result.ok === false && typeof result.error === 'string') {
+    return { state: 'needs-you', message: `Couldn't save your work: ${result.error}` };
+  }
+  if (result.state === 'noop') {
+    return { state: 'ok', message: 'Nothing to save — no changes were made.' };
+  }
+  if (result.state === 'refused') {
+    return { state: 'needs-you', message: String(result.reason ?? 'Some of your changes are outside what this session can save.') };
+  }
+  if (result.state === 'needs-you') {
+    const details = findingsToPmLines((result.findings as Finding[] | undefined) ?? undefined);
+    return { state: 'needs-you', message: 'This needs your attention before it can be saved.', details };
+  }
+  if (result.state === 'needs-intent') {
+    const candidates = (result.candidates as { type: string; id: string }[] | undefined) ?? [];
+    const details = candidates.map((c) => `${c.type} ${c.id}`);
+    return {
+      state: 'needs-you',
+      message: 'Looks like two things changed at once — which one should be saved first?',
+      details,
+    };
+  }
+  if (result.state === 'ok') {
+    const pushed = Boolean(result.pushed);
+    return {
+      state: 'ok',
+      message: pushed ? 'Saved and shared with your team.' : 'Saved locally — it will share automatically.',
+    };
+  }
+  return { state: 'needs-you', message: 'Something unexpected happened while saving.' };
+}
+
+export function buildKbCommitTool({ repoRoot, mount }: KbToolPaths) {
+  const scope = scopeArg(repoRoot, mount);
+
+  return createTool({
+    id: 'kb_commit',
+    description:
+      'Save a finished transition to the knowledge base. This is the only way to save changes — it checks that everything is conformant, derives the save message automatically, and shares it with the team when possible. If two unrelated things changed at once, pass `intent` ("verb:type:id", e.g. "resolve:discovery:pricing-page") to say which one to save first.',
+    inputSchema: z.object({
+      intent: z
+        .string()
+        .optional()
+        .describe('Disambiguates which changed document is the primary transition when more than one status flip is staged. Format: "verb:type:id".'),
+    }),
+    outputSchema: kbCommitOutputSchema,
+    execute: async ({ intent }) => {
+      try {
+        const args = ['commit', '--json', '--scope', scope];
+        if (intent) args.push('--intent', intent);
+        const result = runSync(repoRoot, args);
+        return translateCommit(result);
+      } catch (err) {
+        return { state: 'needs-you', message: `Couldn't save your work: ${err instanceof Error ? err.message : String(err)}` };
+      }
+    },
+  });
+}

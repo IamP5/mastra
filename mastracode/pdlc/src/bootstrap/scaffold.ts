@@ -183,6 +183,8 @@ function writeManifest(root: string): void {
   };
   const assets = [
     { assetPath: '.pdlc/okf-check.mjs', sha256: sha256File(path.join(root, '.pdlc', 'okf-check.mjs')) },
+    { assetPath: '.pdlc/pdlc-sync.mjs', sha256: sha256File(path.join(root, '.pdlc', 'pdlc-sync.mjs')) },
+    { assetPath: '.pdlc/hooks.json', sha256: sha256File(path.join(root, '.pdlc', 'hooks.json')) },
     {
       assetPath: '.pdlc/hooks/session-init.sh',
       sha256: sha256File(path.join(root, '.pdlc', 'hooks', 'session-init.sh')),

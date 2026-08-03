@@ -1,0 +1,27 @@
+{
+  "SessionStart": [
+    {
+      "type": "command",
+      "command": "node .pdlc/pdlc-sync.mjs session-init",
+      "timeout": 60000,
+      "description": "Recover any uncommitted work, pull the latest, and gate the tree before the session starts."
+    }
+  ],
+  "Stop": [
+    {
+      "type": "command",
+      "command": "node .pdlc/pdlc-sync.mjs stop-guard",
+      "timeout": 10000,
+      "description": "Block session end while a transition is unsaved; allow the second attempt so the agent is never trapped."
+    }
+  ],
+  "PreToolUse": [
+    {
+      "type": "command",
+      "command": "node .pdlc/pdlc-sync.mjs guard-git",
+      "matcher": { "tool_name": "^execute_command$" },
+      "timeout": 10000,
+      "description": "Deny raw mutating git — kb_commit is the only transaction path. Read-only git (log/diff/show/blame/status) stays open."
+    }
+  ]
+}

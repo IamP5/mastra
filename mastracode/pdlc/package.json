@@ -22,7 +22,8 @@
   "dependencies": {
     "@mastra/code-sdk": "workspace:^",
     "@mastra/core": "workspace:*",
-    "mastracode": "workspace:^"
+    "mastracode": "workspace:^",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@types/node": "22.20.1",

@@ -13,8 +13,10 @@
  * - write confinement wired via `initialState.readOnlyPaths` for product
  *   mounts (see src/create-options.ts)
  * - appName 'pdlc-studio' (renders the neutral banner)
+ * - extraTools (kb_status/kb_commit) and extraInputProcessors (the dirty-tree
+ *   reminder) wired via buildPdlcCreateOptions (see src/create-options.ts)
  *
- * No token-opt, workflows, or extraTools — those are t0-only.
+ * No token-opt or workflows — those are t0-only.
  */
 import fs from 'node:fs';
 
