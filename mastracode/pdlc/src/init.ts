@@ -205,7 +205,8 @@ export interface RunInitDeps {
   print?: (msg: string) => void;
 }
 
-async function askUntilValid(ask: AskFn, question: string, validate: (raw: string) => string, print: (msg: string) => void): Promise<string> {
+/** Exported for src/join.ts, which reuses this same re-prompt-on-error loop for its own identity fallback. */
+export async function askUntilValid(ask: AskFn, question: string, validate: (raw: string) => string, print: (msg: string) => void): Promise<string> {
   for (;;) {
     const raw = await ask(question);
     try {
@@ -216,7 +217,8 @@ async function askUntilValid(ask: AskFn, question: string, validate: (raw: strin
   }
 }
 
-function readGlobalGitIdentity(env: NodeJS.ProcessEnv): Author | undefined {
+/** Exported for src/join.ts, which needs the same global-identity check/fallback for a freshly-cloned repo (ticket 16). */
+export function readGlobalGitIdentity(env: NodeJS.ProcessEnv): Author | undefined {
   try {
     const name = execFileSync('git', ['config', '--global', 'user.name'], { stdio: 'pipe', env }).toString().trim();
     const email = execFileSync('git', ['config', '--global', 'user.email'], { stdio: 'pipe', env }).toString().trim();

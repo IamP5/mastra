@@ -31,6 +31,7 @@ import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
 import { buildPdlcCreateOptions } from './create-options.js';
 import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
+import { JoinInputError, runJoinCommand } from './join.js';
 import { findRepoRoot, resolveMounts, selectMount, stripMountFlag } from './mount.js';
 import { getCurrentVersion } from './version.js';
 
@@ -120,6 +121,35 @@ async function runInitDispatch(): Promise<void> {
   // flash-kill the TUI. Return and let the TUI's stdin listeners keep the
   // process alive; exit stays owned by the SIGINT/SIGTERM handlers.
   await tuiMain(repoRoot, repoRoot, null, greeting);
+  return;
+}
+
+/**
+ * `pdlc join <url> [--dir <path>]` — dispatched from `main()` before mount
+ * resolution, right alongside `pdlc init` (ticket 16). Clones, verifies, and
+ * boots the TUI mounted explicitly at the new repoRoot — never through
+ * `selectMount`, whose default precedence would auto-mount a sole product
+ * bundle instead of root (the same mount-trap risk `runInitDispatch` avoids).
+ */
+async function runJoinDispatch(): Promise<void> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (question: string): Promise<string> => rl.question(question);
+
+  let result: { repoRoot: string };
+  try {
+    result = await runJoinCommand(process.argv.slice(3), { ask });
+  } catch (error) {
+    rl.close();
+    if (error instanceof JoinInputError) {
+      process.stderr.write(`pdlc: ${error.message}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+  rl.close();
+
+  const { repoRoot } = result;
+  await tuiMain(repoRoot, repoRoot);
   return;
 }
 
@@ -313,6 +343,14 @@ async function main() {
   // would otherwise swallow "init" as a headless prompt (ticket 10 risk).
   if (process.argv[2] === 'init') {
     return runInitDispatch();
+  }
+
+  // `pdlc join` is the same pre-mount, pre-repo shape as `pdlc init` — it
+  // must dispatch here too, before `hasHeadlessFlag`/`runMCCli`'s
+  // strict:false parser would otherwise swallow the bare "join" positional
+  // as a headless prompt (ticket 10's risk note, same bug class).
+  if (process.argv[2] === 'join') {
+    return runJoinDispatch();
   }
 
   // Strip pdlc-specific flags out of argv before anything reads it — the

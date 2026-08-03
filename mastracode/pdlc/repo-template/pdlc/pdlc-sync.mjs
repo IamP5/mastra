@@ -21,6 +21,7 @@
 //   node .pdlc/pdlc-sync.mjs push [--json]
 //   node .pdlc/pdlc-sync.mjs status [--json] [--scope <mount-rel>]
 //   node .pdlc/pdlc-sync.mjs tracker [--json] [--set owner/repo]
+//   node .pdlc/pdlc-sync.mjs remote [--json] [--set origin] [--cadence session-end]
 //   node .pdlc/pdlc-sync.mjs stop-guard         (reads HookStdinStop JSON from stdin)
 //   node .pdlc/pdlc-sync.mjs guard-git          (reads HookStdinToolEvent JSON from stdin)
 //
@@ -561,6 +562,18 @@ function isAuthFailure(err) {
   return AUTH_FAILURE_RE.test(stderr) || AUTH_FAILURE_RE.test(message);
 }
 
+// What git prints when pulling a branch that doesn't exist on an otherwise-
+// reachable remote — the state right after a share (ticket 16) whose first
+// `git push -u` failed before establishing the branch there.
+const MISSING_REMOTE_REF_RE = /couldn't find remote ref/i;
+
+function isMissingRemoteRef(err) {
+  if (!err) return false;
+  const stderr = typeof err.stderr === 'string' ? err.stderr : err.stderr ? String(err.stderr) : '';
+  const message = typeof err.message === 'string' ? err.message : '';
+  return MISSING_REMOTE_REF_RE.test(stderr) || MISSING_REMOTE_REF_RE.test(message);
+}
+
 export function tryPush(root, syncCfg) {
   syncCfg ??= parseSyncYaml(root);
   if (!syncCfg.remote || syncCfg.remote === 'none' || syncCfg.remote === 'pending') {
@@ -571,8 +584,23 @@ export function tryPush(root, syncCfg) {
     const out = runGit(root, ['rev-list', '--count', '@{u}..HEAD']).trim();
     unpushedCount = parseInt(out, 10) || 0;
   } catch {
-    // No upstream configured yet — nothing to compare against, treat as 0.
-    return { pushed: false, reason: 'no-upstream' };
+    // No upstream tracking configured yet. Before ticket 16 this only ever
+    // meant "never pushed at all" (remote was permanently "none"/"pending"
+    // pre-share). Now that share.ts can flip `remote` and then have its own
+    // first `git push -u` fail (a failed push never sets tracking — see
+    // ticket 16's share ordering note), this is also the self-healing retry
+    // point: a real remote IS configured, it just has no successful push
+    // yet. Retry once WITH `-u` here too, rather than reporting
+    // "no-upstream" forever with no path back to a working push — that is
+    // the exact mechanism that lets a degraded first share push flush on the
+    // next cmdSessionInit instead of getting stuck.
+    try {
+      runGit(root, ['push', '-u', syncCfg.remote, syncCfg.branch]);
+      return { pushed: true };
+    } catch (err) {
+      if (isAuthFailure(err)) return { pushed: false, reason: 'auth-needed' };
+      return { pushed: false, reason: 'no-upstream' };
+    }
   }
   if (unpushedCount === 0) return { pushed: false, reason: 'up-to-date' };
 
@@ -700,6 +728,13 @@ export async function cmdSessionInit(root) {
     } catch (err) {
       if (isAuthFailure(err)) {
         authNeeded = true;
+      } else if (isMissingRemoteRef(err)) {
+        // The remote is reachable but the branch doesn't exist there yet —
+        // exactly the state right after a share (ticket 16) whose first
+        // `git push -u` failed before establishing it. There is nothing to
+        // pull, but this is not "offline": fall through to the push flush
+        // below, which is the self-healing retry path (tryPush's own
+        // no-upstream fallback also pushes with -u).
       } else if (abortRebaseIfInProgress(root)) {
         syncBlocked = true;
       } else {
@@ -876,6 +911,74 @@ export function cmdTracker(root, { set } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// remote — self-committing get/set for sync.yaml's `remote` (+ optional
+// `push` cadence) keys. Same rationale as cmdTracker just above: `.pdlc/`
+// sits outside a PM mount's readOnlyPaths boundary, and cmdCommit's step 1
+// hard-refuses any dirty path outside the mount, so flipping `remote` needs
+// its own self-committing subcommand rather than a plain fs write from
+// share.ts. This is also the human-consent chokepoint for sharing: it is the
+// ONLY path that can turn `remote` away from "none"/"pending", and
+// DENIED_PDLC_SYNC_RE below blocks the agent from invoking it directly by
+// shell, so the only route in is kb_share's own internal runSync call
+// (kb-shared.ts), which the ticket 16 consent flow gates.
+// ---------------------------------------------------------------------------
+
+const REMOTE_NAME_RE = /^[\w.-]+$/;
+const REMOTE_CADENCE_VALUES = new Set(['every-commit', 'session-end', 'manual']);
+
+function replaceOrAppendYamlLine(text, key, value) {
+  const lineRe = new RegExp(`^${key}: .*$`, 'm');
+  return lineRe.test(text)
+    ? text.replace(lineRe, `${key}: ${value}`)
+    : `${text.endsWith('\n') ? text : `${text}\n`}${key}: ${value}\n`;
+}
+
+export function cmdRemote(root, { set, cadence } = {}) {
+  if (set === undefined) {
+    const syncCfg = parseSyncYaml(root);
+    return { ok: true, remote: syncCfg.remote, branch: syncCfg.branch };
+  }
+
+  if (!REMOTE_NAME_RE.test(set)) {
+    return { ok: false, state: 'refused', reason: `remote must be a plain name like "origin", got "${set}"` };
+  }
+  if (cadence !== undefined && !REMOTE_CADENCE_VALUES.has(cadence)) {
+    return {
+      ok: false,
+      state: 'refused',
+      reason: `cadence must be one of ${[...REMOTE_CADENCE_VALUES].join(', ')}, got "${cadence}"`,
+    };
+  }
+
+  const lockPath = acquireLock(root);
+  try {
+    const syncYamlPath = path.join(root, '.pdlc', 'sync.yaml');
+    let text = fs.readFileSync(syncYamlPath, 'utf8');
+    text = replaceOrAppendYamlLine(text, 'remote', set);
+    if (cadence !== undefined) {
+      // Anchored per-line (`^push: .*$/m`) so this never touches the
+      // separate `push_retry:` key, which shares the "push" prefix.
+      text = replaceOrAppendYamlLine(text, 'push', cadence);
+    }
+    fs.writeFileSync(syncYamlPath, text);
+
+    runGit(root, ['add', '--', '.pdlc/sync.yaml']);
+    const subject = buildSubject('stream', 'update', 'tooling', 'sync');
+    runGit(root, ['commit', '-m', subject], { env: committerEnv() });
+
+    const syncCfg = parseSyncYaml(root);
+    // Tolerated: right after `gh repo create`, origin has no upstream yet
+    // (the first `git push -u` hasn't run), so tryPush legitimately reports
+    // "no-upstream" here — that is not a failure of this subcommand.
+    const pushResult = tryPush(root, syncCfg);
+
+    return { ok: true, state: 'ok', remote: set, subject, pushed: pushResult.pushed, pushReason: pushResult.reason };
+  } finally {
+    releaseLock(lockPath);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // status
 // ---------------------------------------------------------------------------
 
@@ -965,7 +1068,15 @@ const DENIED_GIT_RE = new RegExp(
 // it), so a tight match keeps this from false-positive-matching an
 // unrelated `--body "...recover..."` string passed to a legitimate
 // `commit` invocation.
-const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready)\b/;
+//
+// `remote` joins this deny-list for a different reason (ticket 16): it is
+// the sole path that can flip sync.yaml's `remote` out of "none"/"pending",
+// which is the share/consent human-only edge (spec invariant 5). Denying the
+// raw CLI form here forces every flip through kb_share's own in-process
+// `runSync` call (kb-shared.ts, unaffected by this hook — it only inspects
+// `execute_command`), which is where the consent flow the SKILL.md drives
+// actually lives.
+const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready|remote)\b/;
 
 export function guardGit(stdinPayload) {
   const command = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';
@@ -1004,6 +1115,7 @@ function parseArgs(argv) {
     else if (a === '--intent') opts.intent = argv[++i];
     else if (a === '--body') opts.body = argv[++i];
     else if (a === '--set') opts.set = argv[++i];
+    else if (a === '--cadence') opts.cadence = argv[++i];
     else opts._.push(a);
   }
   return opts;
@@ -1049,6 +1161,11 @@ async function main() {
       }
       case 'tracker': {
         const result = cmdTracker(root, { set: opts.set });
+        console.log(JSON.stringify(result));
+        return;
+      }
+      case 'remote': {
+        const result = cmdRemote(root, { set: opts.set, cadence: opts.cadence });
         console.log(JSON.stringify(result));
         return;
       }

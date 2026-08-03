@@ -7,6 +7,7 @@
  */
 import { buildKbAddProductTool } from './kb-add-product-tool.js';
 import { buildKbCommitTool } from './kb-commit-tool.js';
+import { buildKbShareTool } from './kb-share-tool.js';
 import { buildKbStatusTool } from './kb-status-tool.js';
 import type { KbToolPaths } from './kb-shared.js';
 
@@ -14,5 +15,6 @@ export function buildKbTools({ repoRoot, mount }: KbToolPaths) {
   const kb_status = buildKbStatusTool({ repoRoot, mount });
   const kb_commit = buildKbCommitTool({ repoRoot, mount });
   const kb_add_product = buildKbAddProductTool({ repoRoot, mount });
-  return { kb_status, kb_commit, kb_add_product };
+  const kb_share = buildKbShareTool({ repoRoot, mount });
+  return { kb_status, kb_commit, kb_add_product, kb_share };
 }
