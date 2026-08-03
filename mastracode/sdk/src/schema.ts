@@ -53,6 +53,7 @@ export interface MastraCodeState {
     activeForm: string;
   }>;
   sandboxAllowedPaths: string[];
+  readOnlyPaths?: string[];
   pluginSkillPaths: string[];
   pluginCommandPaths: string[];
   pluginInstructions: string[];
@@ -144,6 +145,9 @@ export const stateSchema = z.object({
     .default([]),
   // Sandbox allowed paths (per-thread, absolute paths allowed in addition to project root)
   sandboxAllowedPaths: z.array(z.string()).default([]),
+  // Paths readable but not writable by this session (write-down/read-up confinement,
+  // e.g. a PM session mounted on a product bundle with the repo root as read-only)
+  readOnlyPaths: z.array(z.string()).default([]),
   // Asset directories contributed by active plugins.
   pluginSkillPaths: z.array(z.string()).default([]),
   pluginCommandPaths: z.array(z.string()).default([]),

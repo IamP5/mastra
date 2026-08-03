@@ -261,6 +261,7 @@ export async function getDynamicWorkspace({
   const workspaceId = `${WORKSPACE_ID_PREFIX}-${projectPath}`;
   const sandboxPaths = state?.sandboxAllowedPaths ?? [];
   const allowedPaths = [...skillPaths, ...DEFAULT_ALLOWED_PATHS, ...sandboxPaths.map((p: string) => path.resolve(p))];
+  const readOnlyPaths = (state?.readOnlyPaths ?? []).map((p: string) => path.resolve(p));
 
   // All modes share the same workspace tool configuration.  Per-mode tool
   // visibility is enforced at LLM-call time via `availableTools` /
@@ -277,6 +278,7 @@ export async function getDynamicWorkspace({
 
   if (existing) {
     existing.filesystem.setAllowedPaths(allowedPaths);
+    existing.filesystem.setReadOnlyPaths(readOnlyPaths);
     existing.setToolsConfig(workspaceTools);
     return existing;
   }
@@ -296,6 +298,7 @@ export async function getDynamicWorkspace({
     filesystem: new LocalFilesystem({
       basePath: projectPath,
       allowedPaths,
+      readOnlyPaths,
     }),
     sandbox: new LocalSandbox({
       workingDirectory: projectPath,
