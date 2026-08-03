@@ -269,6 +269,26 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     // The stale lock must not still be sitting there afterward either.
     expect(fs.existsSync(lockPath)).toBe(false);
   });
+
+  it('the gate refuses a re-pointed Discovery.opportunity, and HEAD is unchanged', async () => {
+    repo = makeSyncRepo();
+    const before = headSha(repo.repoRoot);
+    const discoveryMd = 'products/checkout/discoveries/competitor-tracking/discovery.md';
+    writeFile(
+      repo.repoRoot,
+      discoveryMd,
+      readFile(repo.repoRoot, discoveryMd).replace(
+        'opportunity: ../../opportunities/competitor-blindness.md',
+        'opportunity: ../../opportunities/root-opp.md',
+      ),
+    );
+
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('needs-you');
+    expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
 });
 
 describe('pdlc-sync: cmdRecover — standalone entry mirroring session-init step 3', () => {

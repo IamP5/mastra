@@ -300,6 +300,79 @@ describe('okf-check: L2 fields', () => {
   });
 });
 
+describe('okf-check: L2 opportunity-link immutability (Discovery.opportunity)', () => {
+  const discoveryRel = 'products/checkout/discoveries/competitor-tracking/discovery.md';
+
+  function initGit(dir: string) {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+    execFileSync('git', ['add', '-A'], { cwd: dir });
+    execFileSync('git', ['commit', '-q', '-m', 'initial'], { cwd: dir });
+  }
+
+  it('errors when a committed Discovery.opportunity is re-pointed', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      const p = path.join(dir, discoveryRel);
+      fs.writeFileSync(
+        p,
+        fs.readFileSync(p, 'utf8').replace('opportunity: ../../opportunities/competitor-blindness.md', 'opportunity: ../../opportunities/root-opp.md'),
+      );
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => f.layer === 2 && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+  });
+
+  it('is green when opportunity is unchanged since its creating commit', () => {
+    corrupt((dir) => {
+      initGit(dir);
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => /opportunity link is a discovery's identity/.test(f.msg))).toBe(false);
+  });
+
+  it('skips uncommitted new discoveries (no creating commit yet)', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      const dsDir = path.join(dir, 'products/checkout/discoveries/fresh-one');
+      fs.mkdirSync(dsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dsDir, 'discovery.md'),
+        [
+          '---',
+          'type: Discovery',
+          'title: "Fresh"',
+          'description: "Fresh discovery"',
+          'status: charting',
+          'opportunity: ../../opportunities/competitor-blindness.md',
+          '---',
+          '',
+          '## Destination',
+          '',
+          '## Notes',
+          '',
+          '## Decisions so far',
+          '',
+          '## Not yet specified',
+          '',
+          '## Out of scope',
+          '',
+        ].join('\n'),
+      );
+      fs.writeFileSync(
+        path.join(dir, 'products/checkout/discoveries/index.md'),
+        fs.readFileSync(path.join(dir, 'products/checkout/discoveries/index.md'), 'utf8') +
+          '* [Fresh](./fresh-one/discovery.md) - new\n',
+      );
+    });
+    const findings = runCheck(tmpDir, undefined);
+    expect(findings.some((f: any) => /opportunity link is a discovery's identity/.test(f.msg))).toBe(false);
+  });
+});
+
 describe('okf-check: L3 index, link, and containment integrity', () => {
   it('fails when a doc is missing its index bullet', () => {
     corrupt((dir) => {

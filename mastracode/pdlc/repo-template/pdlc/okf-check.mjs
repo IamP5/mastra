@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-export const CHECKER_VERSION = '0.2.0';
+export const CHECKER_VERSION = '0.3.0';
 
 // ---------------------------------------------------------------------------
 // YAML subset parser
@@ -346,6 +346,36 @@ function fileHasMultipleCommits(root, absPath) {
   }
 }
 
+/** The commit hash that first added absPath, or null if it has no creating commit (uncommitted/new). */
+function creatingCommitOf(root, absPath) {
+  try {
+    const relPath = toPosix(path.relative(root, absPath));
+    const out = execFileSync('git', ['log', '--diff-filter=A', '--format=%H', '--', relPath], {
+      cwd: root,
+      stdio: 'pipe',
+    })
+      .toString()
+      .trim();
+    if (out === '') return null;
+    // Oldest commit is last in `git log` order.
+    const hashes = out.split('\n');
+    return hashes[hashes.length - 1];
+  } catch {
+    return null;
+  }
+}
+
+/** frontmatter of absPath as it existed at `commit`, or null if unreadable. */
+function frontmatterAtCommit(root, absPath, commit) {
+  try {
+    const relPath = toPosix(path.relative(root, absPath));
+    const raw = execFileSync('git', ['show', `${commit}:${relPath}`], { cwd: root, stdio: 'pipe' }).toString();
+    return parseFrontmatter(raw).frontmatter;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // L0 — base OKF
 // ---------------------------------------------------------------------------
@@ -565,6 +595,29 @@ export function checkL2(root, docs, registry, bundles, inScope) {
       }
       if (fm.status === 'charting' && !isEmptyValue(fm.resolved_into)) {
         findings.push(finding(2, 'error', root, doc.absPath, 'a charting Discovery must have an empty "resolved_into"'));
+      }
+
+      // --- opportunity-link immutability: the opportunity: link is a
+      // discovery's identity — pivot instead of re-pointing (error, not
+      // warning — this must gate kb_commit, unlike the generic `immutable`
+      // whole-doc warning below). Uncommitted new discoveries have no
+      // creating commit and are skipped by construction.
+      if (gitOk) {
+        const creatingCommit = creatingCommitOf(root, doc.absPath);
+        if (creatingCommit) {
+          const originalFm = frontmatterAtCommit(root, doc.absPath, creatingCommit);
+          if (originalFm && !isEmptyValue(originalFm.opportunity) && originalFm.opportunity !== fm.opportunity) {
+            findings.push(
+              finding(
+                2,
+                'error',
+                root,
+                doc.absPath,
+                `"opportunity" was re-pointed from "${originalFm.opportunity}" to "${fm.opportunity}" — the opportunity link is a discovery's identity — pivot instead of re-pointing`,
+              ),
+            );
+          }
+        }
       }
     }
 
