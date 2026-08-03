@@ -208,6 +208,36 @@ describe('scaffoldValueStream — refusals', () => {
     ).toThrow(ScaffoldError);
     expect(fs.existsSync(target)).toBe(false);
   });
+
+  it('rejects a streamDesc containing an embedded frontmatter-injection newline', () => {
+    const target = path.join(workDir, 'payments');
+    expect(() =>
+      scaffoldValueStream(
+        { ...fixedAnswers, streamDesc: 'Legit desc.\n---\ntype: Hacked\n', targetDir: target },
+        fixedOpts,
+      ),
+    ).toThrow(ScaffoldError);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
+  });
+
+  it('rejects a productDesc containing a double quote', () => {
+    const target = path.join(workDir, 'payments');
+    expect(() =>
+      scaffoldValueStream({ ...fixedAnswers, productDesc: 'The "checkout" product.', targetDir: target }, fixedOpts),
+    ).toThrow(ScaffoldError);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
+  });
+
+  it('rejects any wizard answer with an embedded newline', () => {
+    const target = path.join(workDir, 'payments');
+    expect(() =>
+      scaffoldValueStream({ ...fixedAnswers, streamName: 'Payments\nExtra', targetDir: target }, fixedOpts),
+    ).toThrow(ScaffoldError);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
+  });
 });
 
 describe('slug helpers', () => {

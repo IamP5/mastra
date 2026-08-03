@@ -95,6 +95,18 @@ function requireText(value: string, field: string): string {
   if (trimmed === '') {
     throw new ScaffoldError(`"${field}" must not be empty`);
   }
+  // Answers are stamped verbatim into quoted YAML frontmatter scalars and
+  // markdown body/link text. A newline or embedded quote can corrupt
+  // frontmatter (parseFrontmatter stops at the first `---` line) while the
+  // gate stays green, so we reject rather than escape.
+  if (/[\n\r"]/.test(trimmed)) {
+    throw new ScaffoldError(`"${field}" must be a single-line answer without quotes or line breaks`);
+  }
+  // Defense in depth: a bare "---" would still be indistinguishable from a
+  // frontmatter delimiter even though it contains no newline/quote itself.
+  if (trimmed === '---') {
+    throw new ScaffoldError(`"${field}" must not be exactly "---"`);
+  }
   return trimmed;
 }
 
@@ -346,6 +358,21 @@ export function addProduct(repoRoot: string, answers: AddProductAnswers, opts: S
   const rollback = () => {
     fs.writeFileSync(productsIndexPath, priorProductsIndex);
     fs.rmSync(productDir, { recursive: true, force: true });
+    // Also unstage anything `git add` staged before the failure (e.g. Gate 1
+    // ran green but the commit failed, such as a rejecting pre-commit hook).
+    // The clean-tree precondition above guarantees nothing else was staged,
+    // so this scoped reset cannot clobber unrelated user state. Tolerate
+    // failure so rollback never masks the original error (e.g. when the
+    // failure happened before any staging, or this isn't a git repo).
+    try {
+      execFileSync(
+        'git',
+        ['reset', '--', path.relative(root, productDir), path.relative(root, productsIndexPath)],
+        { cwd: root, stdio: 'pipe', env },
+      );
+    } catch {
+      // ignore — best-effort index cleanup
+    }
   };
 
   try {
@@ -377,7 +404,8 @@ export function addProduct(repoRoot: string, answers: AddProductAnswers, opts: S
 
     return { productSlug };
   } catch (err) {
-    // Additive rollback, no git reset — restores the exact prior bytes and removes the new dir.
+    // Restores the exact prior products/index.md bytes, removes the new dir,
+    // and unstages any partial git add (best-effort).
     rollback();
     throw err;
   }

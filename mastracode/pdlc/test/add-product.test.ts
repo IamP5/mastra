@@ -111,6 +111,20 @@ describe('addProduct — red-path rollback', () => {
     const status = execFileSync('git', ['status', '--porcelain'], { cwd: repoRoot }).toString();
     expect(status).toBe('');
   });
+
+  it('leaves a clean index+working tree when the commit step fails (e.g. a rejecting pre-commit hook)', () => {
+    const hooksDir = path.join(repoRoot, '.git', 'hooks');
+    fs.mkdirSync(hooksDir, { recursive: true });
+    const hookPath = path.join(hooksDir, 'pre-commit');
+    fs.writeFileSync(hookPath, '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(hookPath, 0o755);
+
+    expect(() => addProduct(repoRoot, { productName: 'Payouts', productDesc: 'The payouts product.' }, fixedOpts)).toThrow();
+
+    expect(fs.existsSync(path.join(repoRoot, 'products/payouts'))).toBe(false);
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: repoRoot }).toString();
+    expect(status).toBe('');
+  });
 });
 
 describe('addProduct — refusals', () => {
