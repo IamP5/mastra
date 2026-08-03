@@ -1,5 +1,5 @@
-// share.test.ts — ticket 16: runShare's injected-exec unit tests, plus one
-// full-sequence integration test against a fake `gh` PATH shim (never real
+// share.test.ts — ticket 16: runShare's injected-exec unit tests, plus
+// full-sequence integration tests against a fake `gh` PATH shim (never real
 // network — the shim `git init --bare`s a dir and wires it up as `origin`).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,6 +18,14 @@ afterEach(() => {
   repo = undefined;
 });
 
+// Words that must never appear in a PM-facing `message` — the whole point of
+// findings 1+4 is that raw `gh`/git stderr (which is full of this vocabulary)
+// never gets spliced into PM copy. The `Run: gh auth login` / `Run: node
+// .pdlc/pdlc-sync.mjs share-public` remedies are the sole, deliberate
+// exceptions (literal commands the PM types verbatim) and are asserted
+// separately, never through this matcher.
+const GIT_VOCAB_RE = /\b(git|github|repository|push(?:ed|ing)?|remote|clone|commit(?:ted|ting)?)\b/i;
+
 // ---------------------------------------------------------------------------
 // injected-exec unit tests — no real subprocess, just recorded calls
 // ---------------------------------------------------------------------------
@@ -30,13 +38,14 @@ interface Call {
 
 interface FakeRule {
   match: (cmd: string, args: string[]) => boolean;
-  response: string | Error;
+  /** A function response is invoked fresh on every matching call — use a closure to vary behavior across repeated calls to the same rule (e.g. an idempotency check that fails the first time, succeeds the second). */
+  response: string | Error | (() => string | Error);
 }
 
 const isRemoteGet: FakeRule['match'] = (_cmd, args) => args[1] === 'remote' && args[2] === undefined;
-const isRemoteSet: FakeRule['match'] = (_cmd, args) => args[1] === 'remote' && args[2] === '--set';
+const isRemoteSetPending: FakeRule['match'] = (_cmd, args) => args[1] === 'remote' && args[2] === '--set' && args[3] === 'pending';
+const isRemoteSetOrigin: FakeRule['match'] = (_cmd, args) => args[1] === 'remote' && args[2] === '--set' && args[3] === 'origin';
 const isGhAuthStatus: FakeRule['match'] = (cmd, args) => cmd === 'gh' && args[0] === 'auth' && args[1] === 'status';
-const isGhApiUser: FakeRule['match'] = (cmd, args) => cmd === 'gh' && args[0] === 'api' && args[1] === 'user';
 const isGhRepoCreate: FakeRule['match'] = (cmd, args) => cmd === 'gh' && args[0] === 'repo' && args[1] === 'create';
 const isGitPushU: FakeRule['match'] = (cmd, args) => cmd === 'git' && args[0] === 'push' && args[1] === '-u';
 const isGitRemoteGetUrl: FakeRule['match'] = (cmd, args) => cmd === 'git' && args.join(' ') === 'remote get-url origin';
@@ -47,8 +56,24 @@ function fakeExec(rules: FakeRule[], calls: Call[]): ShareExec {
     calls.push({ cmd, args, cwd });
     const rule = rules.find((r) => r.match(cmd, args));
     if (!rule) throw new Error(`fakeExec: no canned response for "${cmd} ${args.join(' ')}"`);
-    if (rule.response instanceof Error) throw rule.response;
-    return rule.response;
+    const response = typeof rule.response === 'function' ? rule.response() : rule.response;
+    if (response instanceof Error) throw response;
+    return response;
+  };
+}
+
+/** The default step-4a response: sync.yaml's `remote` flips to "pending". */
+const pendingOk = () => JSON.stringify({ ok: true, remote: 'pending' });
+/** The default step-5 response: sync.yaml's `remote` flips to "origin". */
+const originOk = () => JSON.stringify({ ok: true, remote: 'origin' });
+
+/** A `git remote get-url origin` responder: throws "no such remote" on the first (pre-create idempotency check) call, then returns a URL for repoName on every call after — models a fresh (non-retried) share. */
+function freshOriginGetUrl(repoName: string): FakeRule['response'] {
+  let calls = 0;
+  return () => {
+    calls++;
+    if (calls === 1) return new Error("fatal: No such remote 'origin'");
+    return `https://github.com/acme/${repoName}.git\n`;
   };
 }
 
@@ -96,103 +121,167 @@ describe('runShare — unauthenticated', () => {
 });
 
 describe('runShare — happy path passes --private', () => {
-  it('creates a private repo by default, flips remote, pushes with -u', async () => {
+  it('marks pending, creates a private repo by default, flips remote, pushes with -u', async () => {
     const calls: Call[] = [];
     const exec = fakeExec(
       [
         { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
         { match: isGhAuthStatus, response: '' },
+        { match: isRemoteSetPending, response: pendingOk },
+        { match: isGitRemoteGetUrl, response: freshOriginGetUrl('repo') },
         { match: isGhRepoCreate, response: '' },
-        { match: isRemoteSet, response: JSON.stringify({ ok: true, remote: 'origin' }) },
+        { match: isRemoteSetOrigin, response: originOk },
         { match: isGitPushU, response: '' },
-        { match: isGitRemoteGetUrl, response: 'https://github.com/acme/payments.git\n' },
       ],
       calls,
     );
     const result = await runShare({ repoRoot: '/repo', mount: '/repo' }, { exec });
     expect(result.state).toBe('ok');
     expect(result.repoName).toBe('repo');
-    expect(result.repoUrl).toBe('https://github.com/acme/payments.git');
+    expect(result.repoUrl).toBe('https://github.com/acme/repo.git');
 
     const createCall = calls.find((c) => isGhRepoCreate(c.cmd, c.args));
     expect(createCall?.args).toContain('--private');
     expect(createCall?.args).not.toContain('--public');
 
-    // Ordering: repo create happens BEFORE the remote flip, which happens
-    // BEFORE the first push — reversed, a created remote strands with no
-    // retry path (see share.ts's function-level note).
-    const order = calls.map((c) => (isGhRepoCreate(c.cmd, c.args) ? 'create' : isRemoteSet(c.cmd, c.args) ? 'flip' : isGitPushU(c.cmd, c.args) ? 'push' : null)).filter(Boolean);
-    expect(order).toEqual(['create', 'flip', 'push']);
+    // Ordering (finding 3): pending is recorded BEFORE the repo is created,
+    // which happens BEFORE the remote flip, which happens BEFORE the first
+    // push — any other order leaves a crash window with no retry path (see
+    // share.ts's function-level note).
+    const order = calls
+      .map((c) =>
+        isRemoteSetPending(c.cmd, c.args)
+          ? 'pending'
+          : isGhRepoCreate(c.cmd, c.args)
+            ? 'create'
+            : isRemoteSetOrigin(c.cmd, c.args)
+              ? 'flip'
+              : isGitPushU(c.cmd, c.args)
+                ? 'push'
+                : null,
+      )
+      .filter(Boolean);
+    expect(order).toEqual(['pending', 'create', 'flip', 'push']);
   });
 });
 
-describe('runShare — public without confirmation refuses', () => {
-  it('never calls gh repo create when confirmedRepoName is missing', async () => {
+describe('runShare — public always refuses (spec invariant 5, findings 4)', () => {
+  it('refuses outright, attempting nothing mechanical, and hands back the one PM-run command', async () => {
     const calls: Call[] = [];
     const exec = fakeExec(
       [
         { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
         { match: isGhAuthStatus, response: '' },
-        { match: isGhApiUser, response: 'acme-pm\n' },
       ],
       calls,
     );
-    const result = await runShare({ repoRoot: '/repo', mount: '/repo' as string, visibility: 'public' }, { exec });
+    const result = await runShare({ repoRoot: '/repo', mount: '/repo', visibility: 'public' }, { exec });
     expect(result.state).toBe('needs-you');
-    expect(result.message).toMatch(/acme-pm\/repo/);
+    expect(result.message).toBe('Run: node .pdlc/pdlc-sync.mjs share-public');
     expect(calls.some((c) => isGhRepoCreate(c.cmd, c.args))).toBe(false);
+    expect(calls.some((c) => isRemoteSetPending(c.cmd, c.args) || isRemoteSetOrigin(c.cmd, c.args))).toBe(false);
+    expect(calls.some((c) => isGitPushU(c.cmd, c.args))).toBe(false);
   });
-});
 
-describe('runShare — public with wrong confirmation refuses', () => {
-  it('never calls gh repo create when confirmedRepoName does not match owner/repo', async () => {
+  it('has no input shape that can talk it into creating anything public — repo/cadence alongside visibility:"public" still just refuses', async () => {
     const calls: Call[] = [];
     const exec = fakeExec(
       [
         { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
         { match: isGhAuthStatus, response: '' },
-        { match: isGhApiUser, response: 'acme-pm\n' },
       ],
       calls,
     );
     const result = await runShare(
-      { repoRoot: '/repo', mount: '/repo', visibility: 'public', confirmedRepoName: 'someone-else/repo' },
+      { repoRoot: '/repo', mount: '/repo', repo: 'payments', visibility: 'public', cadence: 'session-end' },
       { exec },
     );
     expect(result.state).toBe('needs-you');
+    expect(result.message).toBe('Run: node .pdlc/pdlc-sync.mjs share-public');
     expect(calls.some((c) => isGhRepoCreate(c.cmd, c.args))).toBe(false);
   });
 });
 
-describe('runShare — public with correct confirmation succeeds and passes --public', () => {
-  it('creates a public repo once confirmedRepoName exactly matches owner/repo', async () => {
+describe('runShare — name taken suggests alternatives (issues/12 §11, finding 2)', () => {
+  it('detects gh\'s already-exists failure and returns 2-3 concrete alternatives, pushing nothing', async () => {
     const calls: Call[] = [];
     const exec = fakeExec(
       [
         { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
         { match: isGhAuthStatus, response: '' },
-        { match: isGhApiUser, response: 'acme-pm\n' },
+        { match: isRemoteSetPending, response: pendingOk },
+        { match: isGitRemoteGetUrl, response: new Error("fatal: No such remote 'origin'") },
+        // Realistic gh stderr for a name collision.
+        { match: isGhRepoCreate, response: new Error('GraphQL: Name already exists on this account (createRepository)') },
+      ],
+      calls,
+    );
+    const result = await runShare({ repoRoot: '/repo', mount: '/repo', repo: 'payments' }, { exec });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).toContain('payments-2');
+    expect(result.message).toContain('payments-team');
+    expect(result.message).not.toMatch(GIT_VOCAB_RE);
+    expect(result.detail).toMatch(/already exists/i);
+    // Never pushes an unconfirmed alternative — no flip, no push.
+    expect(calls.some((c) => isRemoteSetOrigin(c.cmd, c.args))).toBe(false);
+    expect(calls.some((c) => isGitPushU(c.cmd, c.args))).toBe(false);
+  });
+});
+
+describe('runShare — PM-facing failures never splice in raw gh/git stderr (findings 1+4)', () => {
+  it('already-shared-check failure: message is PM-language, detail carries the raw error', async () => {
+    const calls: Call[] = [];
+    const exec = fakeExec(
+      [{ match: isRemoteGet, response: new Error("Error: spawn .pdlc/pdlc-sync.mjs ENOENT (git worktree not initialized)") }],
+      calls,
+    );
+    const result = await runShare({ repoRoot: '/repo', mount: '/repo' }, { exec });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).not.toMatch(GIT_VOCAB_RE);
+    expect(result.detail).toMatch(/ENOENT/);
+  });
+
+  it('create failure (non-name-taken): message is PM-language, detail carries the raw gh stderr', async () => {
+    const calls: Call[] = [];
+    const exec = fakeExec(
+      [
+        { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
+        { match: isGhAuthStatus, response: '' },
+        { match: isRemoteSetPending, response: pendingOk },
+        { match: isGitRemoteGetUrl, response: new Error("fatal: No such remote 'origin'") },
+        { match: isGhRepoCreate, response: new Error('HTTP 401: Bad credentials (https://api.github.com/user/repos)') },
+      ],
+      calls,
+    );
+    const result = await runShare({ repoRoot: '/repo', mount: '/repo' }, { exec });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).not.toMatch(GIT_VOCAB_RE);
+    expect(result.detail).toMatch(/Bad credentials/);
+  });
+
+  it('flip-record failure after a successful create: message is PM-language, detail carries the raw error', async () => {
+    const calls: Call[] = [];
+    const exec = fakeExec(
+      [
+        { match: isRemoteGet, response: JSON.stringify({ ok: true, remote: 'none', branch: 'main' }) },
+        { match: isGhAuthStatus, response: '' },
+        { match: isRemoteSetPending, response: pendingOk },
+        { match: isGitRemoteGetUrl, response: new Error("fatal: No such remote 'origin'") },
         { match: isGhRepoCreate, response: '' },
-        { match: isRemoteSet, response: JSON.stringify({ ok: true, remote: 'origin' }) },
-        { match: isGitPushU, response: '' },
-        { match: isGitRemoteGetUrl, response: 'https://github.com/acme-pm/payments.git\n' },
+        { match: isRemoteSetOrigin, response: new Error("Error: EACCES: permission denied, open '.pdlc/sync.yaml'") },
       ],
       calls,
     );
-    const result = await runShare(
-      { repoRoot: '/repo', mount: '/repo', repo: 'payments', visibility: 'public', confirmedRepoName: 'acme-pm/payments' },
-      { exec },
-    );
-    expect(result.state).toBe('ok');
-    const createCall = calls.find((c) => isGhRepoCreate(c.cmd, c.args));
-    expect(createCall?.args).toContain('--public');
-    expect(createCall?.args).not.toContain('--private');
+    const result = await runShare({ repoRoot: '/repo', mount: '/repo' }, { exec });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).not.toMatch(GIT_VOCAB_RE);
+    expect(result.detail).toMatch(/EACCES/);
   });
 });
 
 // ---------------------------------------------------------------------------
-// integration test — real subprocesses, a fake `gh` on PATH, file:// bare
-// remotes. Proves the full self-healing sequence offline (acceptance #4).
+// integration tests — real subprocesses, a fake `gh` on PATH, file:// bare
+// remotes. Prove the full self-healing sequence offline (acceptance #4).
 // ---------------------------------------------------------------------------
 
 /** Writes an executable Node shim named "gh" that fakes just enough of the CLI for share.ts's sequence. */
@@ -205,10 +294,6 @@ const [, , cmd, sub] = process.argv;
 
 if (cmd === 'auth' && sub === 'status') {
   process.exit(process.env.FAKE_GH_AUTH_FAIL === '1' ? 1 : 0);
-}
-if (cmd === 'api' && sub === 'user') {
-  process.stdout.write('acme-pm\\n');
-  process.exit(0);
 }
 if (cmd === 'repo' && sub === 'create') {
   const bare = process.env.FAKE_GH_BARE_DIR;
@@ -289,6 +374,59 @@ describe('runShare — integration, fake gh shim on PATH, offline', () => {
 
     const remoteLog = execFileSync('git', ['log', '--format=%s'], { cwd: bareRemoteDir, encoding: 'utf8' }).trim().split('\n');
     expect(remoteLog[0]).toBe('pdlc(stream): update tooling sync');
+
+    fs.rmSync(shimDir, { recursive: true, force: true });
+  });
+
+  it('crash between create and flip (finding 3): the retry finds origin already wired, skips re-creating it, and finishes idempotently', async () => {
+    repo = makeSyncRepo();
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-shim-'));
+    const bareRemoteDir = path.join(shimDir, 'origin.git');
+    writeGhShim(shimDir, bareRemoteDir);
+    const env = shimEnv(shimDir, bareRemoteDir);
+
+    // First attempt: everything runs for real (gh repo create really wires
+    // up "origin" locally) EXCEPT the very next step — flipping sync.yaml's
+    // `remote` to "origin" — which is made to throw, simulating a process
+    // crash landing exactly in the gap this finding is about.
+    let flipAttempts = 0;
+    const crashOnFirstFlipExec: ShareExec = (cmd, args, cwd) => {
+      if (isRemoteSetOrigin(cmd, args)) {
+        flipAttempts++;
+        if (flipAttempts === 1) throw new Error('simulated crash: process died before the origin flip landed');
+      }
+      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).toString();
+    };
+
+    // The shim always wires the bare remote up as a dir literally named
+    // "origin.git" (see writeGhShim) regardless of the requested repo name —
+    // pass a matching `repo` so step 4b's "does the existing origin match
+    // what we're about to (re)create" check has something real to compare.
+    const first = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'origin' }, { exec: crashOnFirstFlipExec });
+    expect(first.state).toBe('needs-you');
+    // Retriable, not stranded: remote is "pending" (from step 4a), and the
+    // remote repo really was created and wired up locally as "origin".
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: pending$/m);
+    const originUrl = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(originUrl).toBe(bareRemoteDir);
+
+    // Retry: a plain shim exec, counting `gh repo create` invocations —
+    // idempotent step 4b must skip it entirely this time.
+    let createCalls = 0;
+    const retryExec: ShareExec = (cmd, args, cwd) => {
+      if (isGhRepoCreate(cmd, args)) createCalls++;
+      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).toString();
+    };
+    const second = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'origin' }, { exec: retryExec });
+    expect(second.state, JSON.stringify(second)).toBe('ok');
+    expect(createCalls).toBe(0);
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: origin$/m);
+
+    const upstream = execFileSync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+      cwd: repo.repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    expect(upstream).toBe('origin/main');
 
     fs.rmSync(shimDir, { recursive: true, force: true });
   });

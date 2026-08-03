@@ -21,7 +21,8 @@
 //   node .pdlc/pdlc-sync.mjs push [--json]
 //   node .pdlc/pdlc-sync.mjs status [--json] [--scope <mount-rel>]
 //   node .pdlc/pdlc-sync.mjs tracker [--json] [--set owner/repo]
-//   node .pdlc/pdlc-sync.mjs remote [--json] [--set origin] [--cadence session-end]
+//   node .pdlc/pdlc-sync.mjs remote [--json] [--set origin] [--set pending] [--cadence session-end]
+//   node .pdlc/pdlc-sync.mjs share-public       (interactive-TTY only — the human-only public-visibility flip, spec invariant 5)
 //   node .pdlc/pdlc-sync.mjs stop-guard         (reads HookStdinStop JSON from stdin)
 //   node .pdlc/pdlc-sync.mjs guard-git          (reads HookStdinToolEvent JSON from stdin)
 //
@@ -979,6 +980,60 @@ export function cmdRemote(root, { set, cadence } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// share-public — the human-only landing path for flipping an already-shared
+// repo's visibility to public (spec invariant 5: "the share/consent moment
+// ... agents recommend, never flip"). runShare (src/share.ts) refuses
+// `visibility: 'public'` outright and hands the PM this exact command —
+// mirrors cmdApproveReady's TTY gate immediately above, plus a typed
+// owner/repo confirmation read live from stdin (never a chat-typed string
+// an agent could relay or invent on the PM's behalf).
+// ---------------------------------------------------------------------------
+
+export async function cmdSharePublic(root) {
+  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+    return {
+      ok: false,
+      state: 'refused',
+      reason: 'share-public requires an interactive terminal — this is the PM\'s own action, not something agent automation can invoke',
+    };
+  }
+
+  const syncCfg = parseSyncYaml(root);
+  if (!syncCfg.remote || syncCfg.remote === 'none' || syncCfg.remote === 'pending') {
+    return { ok: false, state: 'refused', reason: 'this value stream is not shared yet — share it privately first' };
+  }
+
+  let ownerRepo;
+  try {
+    ownerRepo = execFileSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
+  } catch (err) {
+    return { ok: false, state: 'refused', reason: `couldn't find the shared repo to make public: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  process.stdout.write(`Making "${ownerRepo}" public means anyone can see it — nothing outside your team today.\n`);
+  process.stdout.write(`If you're sure, type the exact name "${ownerRepo}" and press enter (anything else cancels):\n`);
+  const typed = fs.readFileSync(0, 'utf8').trim();
+  if (typed !== ownerRepo) {
+    return { ok: false, state: 'refused', reason: 'confirmation did not match — nothing was made public' };
+  }
+
+  try {
+    execFileSync('gh', ['repo', 'edit', ownerRepo, '--visibility', 'public', '--accept-visibility-change-consequences'], {
+      cwd: root,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return { ok: false, state: 'refused', reason: `couldn't make it public: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  return { ok: true, state: 'ok', repo: ownerRepo, visibility: 'public' };
+}
+
+// ---------------------------------------------------------------------------
 // status
 // ---------------------------------------------------------------------------
 
@@ -1076,7 +1131,12 @@ const DENIED_GIT_RE = new RegExp(
 // `runSync` call (kb-shared.ts, unaffected by this hook — it only inspects
 // `execute_command`), which is where the consent flow the SKILL.md drives
 // actually lives.
-const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready|remote)\b/;
+//
+// `share-public` joins the list for the same reason as `approve-ready`: it
+// is already TTY-gated (so a non-TTY agent shell can never complete it), but
+// denying the raw invocation here means the agent cannot even kick off the
+// prompt on the PM's behalf — the PM must type the command themselves.
+const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready|remote|share-public)\b/;
 
 export function guardGit(stdinPayload) {
   const command = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';
@@ -1166,6 +1226,11 @@ async function main() {
       }
       case 'remote': {
         const result = cmdRemote(root, { set: opts.set, cadence: opts.cadence });
+        console.log(JSON.stringify(result));
+        return;
+      }
+      case 'share-public': {
+        const result = await cmdSharePublic(root);
         console.log(JSON.stringify(result));
         return;
       }

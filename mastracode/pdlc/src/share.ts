@@ -27,14 +27,13 @@ export interface ShareParams {
   mount: string;
   /** Repo name override; defaults to `basename(repoRoot)`. */
   repo?: string;
-  /** Defaults to "private". */
-  visibility?: ShareVisibility;
   /**
-   * Required, and must exactly equal the created `owner/repo`, when
-   * `visibility` is "public" — the PM's own typed confirmation (SKILL.md
-   * consent moment, issue 10 §consent), passed through verbatim by the agent.
+   * Defaults to "private". "public" is always refused here (spec invariant
+   * 5, "the share/consent moment ... agents recommend, never flip") — see
+   * the step-3 refusal below. Kept as an input (rather than removed) so the
+   * refusal itself can explain what was asked for.
    */
-  confirmedRepoName?: string;
+  visibility?: ShareVisibility;
   /** Push cadence to set once shared; sync.yaml's shipped default ("every-commit") is left alone when omitted. */
   cadence?: ShareCadence;
 }
@@ -42,7 +41,15 @@ export interface ShareParams {
 export interface ShareResult {
   [key: string]: unknown;
   state: 'ok' | 'needs-you';
+  /** Always PM-language (*saved / shared / needs you* vocabulary) — safe to relay verbatim. */
   message: string;
+  /**
+   * Raw technical detail (stderr, exception text) for logging/telemetry
+   * only. NEVER relay this to the PM — see harness/skills/pdlc-share/
+   * SKILL.md's explicit instruction not to. It carries git/GitHub
+   * vocabulary and internal error text that `message` deliberately strips.
+   */
+  detail?: string;
   repoName?: string;
   repoUrl?: string;
 }
@@ -74,16 +81,35 @@ function readRemoteState(repoRoot: string, exec: ShareExec): { remote: string; b
   return JSON.parse(out) as { remote: string; branch: string };
 }
 
+/** The basename of a git remote URL, minus a trailing `.git` — used to check an existing `origin` matches the repo we're about to (re)create. */
+function repoNameFromRemoteUrl(url: string): string {
+  const trimmed = url.trim().replace(/\.git$/, '');
+  const parts = trimmed.split(/[/:]/).filter(Boolean);
+  return parts[parts.length - 1] ?? '';
+}
+
 /**
  * Runs the full share sequence (ticket 16 "Share ordering — self-healing").
- * Order matters: the remote is created, THEN sync.yaml's `remote` is flipped
- * (a self-committing, self-healing write), THEN the first push happens with
- * `-u` — reversed, a created-but-unrecorded remote has no retry path, and a
- * push without `-u` leaves `tryPush`/`countUnpushed` reporting "no-upstream"
- * forever (they rely on `@{u}`). A step-5 push failure is deliberately not a
- * failure of this function: config is already flipped, so the backlog
- * flushes on the next `cmdSessionInit` — this reports "saved locally, needs
- * you" rather than blocking.
+ *
+ * Order: `remote` is marked `pending` (a self-committing write, step 4a) —
+ * THEN the remote repo is created (step 4b) — THEN sync.yaml's `remote` is
+ * flipped to `origin` (step 5) — THEN the first push happens with `-u`
+ * (step 6). A crash at ANY point in this sequence leaves a retriable state,
+ * never a stranded one:
+ *   - crash before 4a: `remote` is still "none" — a plain retry from the top.
+ *   - crash between 4a and 4b, or between 4b and 5: `remote` is "pending",
+ *     which step 1 treats as retriable (not "already shared"); step 4b
+ *     itself is idempotent — a retry that finds `origin` already wired up
+ *     (from the prior run's `gh repo create`) verifies it matches and skips
+ *     straight to step 5 instead of re-issuing `gh repo create` (which would
+ *     fail "already exists" and strand the retry for good).
+ *   - crash after 5 but before 6 (or 6 itself fails): config is already
+ *     flipped, so the backlog flushes on the next `cmdSessionInit` — this
+ *     reports "saved locally, needs you" rather than blocking.
+ * Reversed ordering (create before marking pending, or push before the
+ * flip) has no such retry path: a created-but-unrecorded remote strands,
+ * and a push without `-u` leaves `tryPush`/`countUnpushed` reporting
+ * "no-upstream" forever (they rely on `@{u}`).
  */
 export async function runShare(params: ShareParams, deps: ShareDeps = { exec: defaultShareExec }): Promise<ShareResult> {
   const { repoRoot, mount } = params;
@@ -101,7 +127,11 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
   try {
     remoteState = readRemoteState(repoRoot, deps.exec);
   } catch (err) {
-    return { state: 'needs-you', message: `Couldn't check whether this is already shared: ${execMessage(err)}` };
+    return {
+      state: 'needs-you',
+      message: "Couldn't check whether this is already shared — nothing was shared. Try again in a moment.",
+      detail: execMessage(err),
+    };
   }
   if (remoteState.remote && remoteState.remote !== 'none' && remoteState.remote !== 'pending') {
     return { state: 'needs-you', message: 'This value stream is already shared.' };
@@ -121,32 +151,92 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
   const repoName = (params.repo ?? '').trim() || path.basename(repoRoot);
   const visibility: ShareVisibility = params.visibility ?? 'private';
 
-  // 3. The one honest consent moment: making anything public requires the
-  // PM's own typed confirmation, checked BEFORE anything is created — a
-  // mismatch/absence refuses outright rather than creating a public repo and
-  // hoping the confirmation catches up.
+  // 3. The one honest consent moment (spec invariant 5: "the share/consent
+  // moment ... agents recommend, never flip"): public is structurally
+  // non-agent-flippable. This tool path refuses "public" outright, every
+  // time, with no confirmation string it could be tricked into accepting —
+  // the ONE command capable of making anything public is a PM-run,
+  // TTY-gated CLI path (pdlc-sync.mjs's cmdSharePublic) that reads its own
+  // typed confirmation live from the PM's terminal. Same shape as the
+  // `Run: gh auth login` remedy above: hand the PM the one command, then stop.
   if (visibility === 'public') {
-    let owner: string;
+    return {
+      state: 'needs-you',
+      message: 'Run: node .pdlc/pdlc-sync.mjs share-public',
+    };
+  }
+
+  // 4a. Mark `remote: pending` BEFORE any remote-mutating step — a
+  // self-committing write, so a crash anywhere from here through step 5
+  // leaves a retriable, never a stranded, state (see function-level note).
+  // Skipped when a prior partial run already recorded "pending" (step 1's
+  // read above already confirmed it isn't something else): re-running the
+  // exact same self-commit would stage no change and cmdRemote's own
+  // `git commit` would fail on an empty commit, turning a harmless retry
+  // into a fresh failure.
+  if (remoteState.remote !== 'pending') {
+    const pendingArgs = ['remote', '--set', 'pending'];
     try {
-      owner = deps.exec('gh', ['api', 'user', '--jq', '.login'], repoRoot).trim();
+      const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...pendingArgs], repoRoot);
+      const pending = JSON.parse(out) as { ok: boolean; reason?: string };
+      if (!pending.ok) {
+        return {
+          state: 'needs-you',
+          message: "Couldn't finish setting up the shared copy — nothing was shared. Try again in a moment.",
+          detail: pending.reason,
+        };
+      }
     } catch (err) {
-      return { state: 'needs-you', message: `Couldn't confirm your account before making this public: ${execMessage(err)}` };
-    }
-    const expected = `${owner}/${repoName}`;
-    if (!params.confirmedRepoName || params.confirmedRepoName !== expected) {
       return {
         state: 'needs-you',
-        message: `Making this public needs you to type the exact name "${expected}" — nothing was made public.`,
+        message: "Couldn't finish setting up the shared copy — nothing was shared. Try again in a moment.",
+        detail: execMessage(err),
       };
     }
   }
 
-  // 4. Create the remote repo. No `--push` — the config flip (step 5) must
-  // land before the first push (step 6), see the function-level note above.
+  // 4b. Create the remote repo — idempotently. A prior run may have crashed
+  // between creating it and flipping `remote` to "origin" (remote is still
+  // "pending" from 4a above, but `git remote` already has "origin" wired
+  // up from `gh repo create --remote=origin` last time): verify it matches
+  // this repo name and skip straight to the flip, rather than re-issuing
+  // `gh repo create`, which would fail "already exists" and strand every
+  // subsequent retry.
+  let originAlreadyWired = false;
   try {
-    deps.exec('gh', ['repo', 'create', repoName, visibility === 'public' ? '--public' : '--private', '--source=.', '--remote=origin'], repoRoot);
-  } catch (err) {
-    return { state: 'needs-you', message: `Couldn't create a shared copy: ${execMessage(err)}` };
+    const existingUrl = deps.exec('git', ['remote', 'get-url', 'origin'], repoRoot);
+    originAlreadyWired = true;
+    if (repoNameFromRemoteUrl(existingUrl) !== repoName) {
+      return {
+        state: 'needs-you',
+        message: 'A different shared copy is already linked here — nothing was changed. Try again in a moment.',
+      };
+    }
+  } catch {
+    originAlreadyWired = false;
+  }
+
+  if (!originAlreadyWired) {
+    try {
+      deps.exec('gh', ['repo', 'create', repoName, '--private', '--source=.', '--remote=origin'], repoRoot);
+    } catch (err) {
+      const detail = execMessage(err);
+      // Name-taken: gh reports this as a validation/GraphQL failure
+      // mentioning "already exists" — suggest concrete alternatives and
+      // push nothing, rather than a generic failure the PM can't act on.
+      if (/already exists/i.test(detail)) {
+        return {
+          state: 'needs-you',
+          message: `"${repoName}" is already taken. Try one of these instead: ${repoName}-2, ${repoName}-team.`,
+          detail,
+        };
+      }
+      return {
+        state: 'needs-you',
+        message: "Couldn't finish setting up the shared copy — nothing was shared. Try again in a moment.",
+        detail,
+      };
+    }
   }
 
   // 5. Flip sync.yaml's `remote` (and optionally `push` cadence) via the
@@ -158,10 +248,18 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
     const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...remoteArgs], repoRoot);
     flip = JSON.parse(out) as { ok: boolean; reason?: string };
   } catch (err) {
-    return { state: 'needs-you', message: `Created a shared copy, but couldn't record it locally: ${execMessage(err)}` };
+    return {
+      state: 'needs-you',
+      message: "Created a shared copy, but couldn't finish saving it here — try asking me to share again in a moment.",
+      detail: execMessage(err),
+    };
   }
   if (!flip.ok) {
-    return { state: 'needs-you', message: `Created a shared copy, but couldn't record it locally: ${flip.reason ?? 'unknown reason'}` };
+    return {
+      state: 'needs-you',
+      message: "Created a shared copy, but couldn't finish saving it here — try asking me to share again in a moment.",
+      detail: flip.reason,
+    };
   }
 
   // 6. First push MUST carry `-u` — tryPush/countUnpushed compare against

@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { cmdApproveReady, cmdCommit, cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
-import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, writeFile, type SyncRepo } from './fixtures/sync-repo';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cmdApproveReady, cmdCommit, cmdSharePublic, cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlRemote, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
 
@@ -83,6 +84,9 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     'node .pdlc/pdlc-sync.mjs session-init',
     'node .pdlc/pdlc-sync.mjs session-init --json',
     'node .pdlc/pdlc-sync.mjs approve-ready cross-product-adoption',
+    // share-public is the human-only landing path for the public-visibility
+    // flip (finding 4) — same chokepoint, denied for the same reason.
+    'node .pdlc/pdlc-sync.mjs share-public',
   ];
 
   it.each(deniedCommands)('denies: %s', (command) => {
@@ -226,5 +230,116 @@ describe('pdlc-sync: cmdApproveReady — the human-only landing path for the rea
 
     const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
     expect(after).toBe(before);
+  });
+});
+
+/** Feeds `value` back as the sole `fs.readFileSync(0, ...)` call inside `fn` (cmdSharePublic's live confirmation prompt), leaving every other `fs.readFileSync` call untouched. */
+async function withStdin<T>(value: string, fn: () => Promise<T>): Promise<T> {
+  const original = fs.readFileSync.bind(fs);
+  const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === 0) return value as unknown as ReturnType<typeof fs.readFileSync>;
+    return original(...(args as Parameters<typeof original>));
+  }) as typeof fs.readFileSync);
+  try {
+    return await fn();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+/** Writes a `gh` shim on PATH covering just `repo view --json nameWithOwner` and `repo edit ... --visibility public` — the two calls cmdSharePublic makes. */
+function writeGhViewEditShim(shimDir: string, nameWithOwner: string): void {
+  const shimPath = path.join(shimDir, 'gh');
+  const script = `#!/usr/bin/env node
+const [, , cmd, sub] = process.argv;
+if (cmd === 'repo' && sub === 'view') {
+  process.stdout.write(${JSON.stringify(nameWithOwner)} + '\\n');
+  process.exit(0);
+}
+if (cmd === 'repo' && sub === 'edit') {
+  process.exit(0);
+}
+process.exit(1);
+`;
+  fs.writeFileSync(shimPath, script);
+  fs.chmodSync(shimPath, 0o755);
+}
+
+describe('pdlc-sync: cmdSharePublic — the human-only public-visibility flip (finding 4, spec invariant 5)', () => {
+  const nameWithOwner = 'acme-pm/payments';
+  let shimDir: string;
+  let originalPath: string | undefined;
+
+  function installShim() {
+    shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-view-edit-shim-'));
+    writeGhViewEditShim(shimDir, nameWithOwner);
+    originalPath = process.env.PATH;
+    process.env.PATH = `${shimDir}:${process.env.PATH}`;
+  }
+
+  function removeShim() {
+    if (originalPath !== undefined) process.env.PATH = originalPath;
+    if (shimDir) fs.rmSync(shimDir, { recursive: true, force: true });
+  }
+
+  it('refuses outside an interactive TTY, without touching gh or stdin at all', async () => {
+    repo = makeSyncRepo();
+    setSyncYamlRemote(repo.repoRoot, 'origin');
+
+    const result = await withTty(false, () => cmdSharePublic(repo!.repoRoot));
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/interactive terminal/);
+  });
+
+  it('refuses when the value stream is not shared yet', async () => {
+    repo = makeSyncRepo(); // remote defaults to "none"
+    const result = await withTty(true, () => cmdSharePublic(repo!.repoRoot));
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/not shared yet/);
+  });
+
+  it('with a TTY and the exact typed confirmation, flips visibility to public', async () => {
+    repo = makeSyncRepo();
+    setSyncYamlRemote(repo.repoRoot, 'origin');
+    installShim();
+    try {
+      const result = await withTty(true, () => withStdin(`${nameWithOwner}\n`, () => cmdSharePublic(repo!.repoRoot)));
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result.state).toBe('ok');
+      expect(result.repo).toBe(nameWithOwner);
+      expect(result.visibility).toBe('public');
+    } finally {
+      removeShim();
+    }
+  });
+
+  it('a mismatched (or empty) typed confirmation refuses and never calls gh repo edit', async () => {
+    repo = makeSyncRepo();
+    setSyncYamlRemote(repo.repoRoot, 'origin');
+    // A shim whose `repo edit` branch would throw if ever reached, proving it's never called.
+    const strictShimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-strict-shim-'));
+    const shimPath = path.join(strictShimDir, 'gh');
+    fs.writeFileSync(
+      shimPath,
+      `#!/usr/bin/env node
+const [, , cmd, sub] = process.argv;
+if (cmd === 'repo' && sub === 'view') { process.stdout.write(${JSON.stringify(nameWithOwner)} + '\\n'); process.exit(0); }
+process.exit(1); // any other call (e.g. "repo edit") is a bug in this test's expectations
+`,
+    );
+    fs.chmodSync(shimPath, 0o755);
+    const originalPathValue = process.env.PATH;
+    process.env.PATH = `${strictShimDir}:${process.env.PATH}`;
+    try {
+      const result = await withTty(true, () => withStdin('someone-else/payments\n', () => cmdSharePublic(repo!.repoRoot)));
+      expect(result.ok).toBe(false);
+      expect(result.state).toBe('refused');
+      expect(result.reason).toMatch(/did not match/);
+    } finally {
+      process.env.PATH = originalPathValue;
+      fs.rmSync(strictShimDir, { recursive: true, force: true });
+    }
   });
 });

@@ -40,28 +40,27 @@ kb_share {
 }
 ```
 
-Relay the result verbatim in the tool's own PM-language `message` — never add git vocabulary on top of it. On `state: "ok"`, tell the PM it's saved and shared, and that a teammate can join with the link (see "Inviting a teammate" below). On `state: "needs-you"` whose message is exactly `Run: gh auth login`, translate it once, plainly:
+Relay the result's `message` field verbatim — it is always PM-language, never add git vocabulary on top of it. **Never read or relay the result's `detail` field, if present, under any circumstances** — it is raw technical error text (stderr, exception messages) kept only for logs, and it carries exactly the git/GitHub vocabulary this flow exists to keep away from the PM. If the PM asks "what does that mean" or "what was the actual error", say only that it didn't go through and offer to try again — never paste or paraphrase `detail`.
+
+On `state: "ok"`, tell the PM it's saved and shared, and that a teammate can join with the link (see "Inviting a teammate" below).
+
+On `state: "needs-you"` whose `message` is exactly `Run: gh auth login`, translate it once, plainly:
 
 > This needs you to sign in first — open a terminal and run `gh auth login`, then ask me to share again.
+
+On `state: "needs-you"` whose `message` is exactly `Run: node .pdlc/pdlc-sync.mjs share-public`, translate it once, plainly (this is the "Going public" remedy — see below):
+
+> Making this public is your call to make, not something I can do for you — open a terminal in this folder and run `node .pdlc/pdlc-sync.mjs share-public`. It'll ask you to type the repo's name to confirm before anything changes.
 
 Any other `needs-you` message is already PM-language — relay it as-is and stop; do not retry automatically.
 
 ## Going public
 
-Only if the PM explicitly asks for public (never suggest it): tell them the exact name it will be created under (ask `kb_share` was going to use, i.e. their own GitHub login + the value stream's folder name, or ask them first if unsure), then require them to **type that exact name themselves** in chat — this is the one honest consent moment, and it is not satisfied by the PM saying "yes" or "sure, do it":
+Only if the PM explicitly asks for public (never suggest it): this is structurally not something the agent can do on the PM's behalf — no `kb_share` call, no chat-typed confirmation string, ever makes anything public. Explain that, and hand them the one command:
 
-> Making this public means anyone can see it — nothing outside your team today. If you're sure, type the exact name **"<owner>/<repo-name>"** to confirm.
+> Making this public means anyone can see it — nothing outside your team today. That's your call to make, not something I can do for you: open a terminal in this folder and run `node .pdlc/pdlc-sync.mjs share-public`. It'll show you the exact name and ask you to type it yourself before anything changes.
 
-Only when the PM's own message contains that exact string, call:
-
-```
-kb_share {
-  visibility: "public",
-  confirmedRepoName: "<owner>/<repo-name>"   // exactly what the PM typed — never paraphrase, complete, or guess it
-}
-```
-
-If what they typed doesn't match, or they never type it, do not call `kb_share` with `visibility: "public"` at all — repeat the ask, or fall back to sharing privately if they'd rather.
+Do not call `kb_share` with `visibility: "public"` to try to make this happen — it always refuses (see "Calling kb_share" above) and exists only to hand back this exact remedy. There is no chat-typed confirmation string that satisfies this step; the PM must run the command themselves, in their own terminal, where the confirmation is typed live.
 
 ## Inviting a teammate
 
@@ -81,5 +80,5 @@ Get `<the repo's URL>` from `kb_share`'s own `repoUrl` result field — never co
 
 - `kb_share`'s mechanics are the only mechanical step here — never shell out to `git`/`gh repo create`/anything that mutates the remote yourself; that is exactly what `guardGit` exists to deny, and what `kb_share` exists to do instead.
 - Never promise a specific timing beyond what the chosen cadence already says.
-- Never call `kb_share` with `visibility: "public"` unless the PM's own message contains their typed confirmation string verbatim — inferring or completing it defeats the whole point of the consent moment.
+- Never call `kb_share` with `visibility: "public"` expecting it to make anything public — it always refuses; the only path to public is the PM running `node .pdlc/pdlc-sync.mjs share-public` themselves.
 - If the PM pushes back or seems unsure, default back to the private, non-public path rather than improvising.
