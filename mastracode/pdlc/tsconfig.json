@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.node.json",
-  "include": ["repo-template/**/*.mjs", "test/**/*"],
+  "include": ["repo-template/**/*.mjs", "src/**/*", "test/**/*"],
   "exclude": ["node_modules", "**/*.test.ts"]
 }

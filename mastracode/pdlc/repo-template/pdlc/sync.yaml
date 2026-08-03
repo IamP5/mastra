@@ -1,0 +1,6 @@
+sync_version: 1
+remote: none
+branch: main
+pull: rebase
+push: every-commit
+push_retry: 1

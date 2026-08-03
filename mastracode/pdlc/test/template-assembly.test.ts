@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCheck, parseYamlSubset } from '../repo-template/pdlc/okf-check.mjs';
+import { copyDir, stampTree } from '../src/bootstrap/template.js';
 
 const repoTemplateDir = fileURLToPath(new URL('../repo-template', import.meta.url));
 
@@ -16,31 +17,6 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
-
-function copyDir(src: string, dest: string) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDir(s, d);
-    else fs.copyFileSync(s, d);
-  }
-}
-
-function stampTree(dir: string, tokens: Record<string, string>) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      stampTree(full, tokens);
-      continue;
-    }
-    let content = fs.readFileSync(full, 'utf8');
-    for (const [token, value] of Object.entries(tokens)) {
-      content = content.split(token).join(value);
-    }
-    fs.writeFileSync(full, content);
-  }
-}
 
 function assemble(destDir: string, tokens: Record<string, string>) {
   copyDir(path.join(repoTemplateDir, 'value-stream'), destDir);
@@ -110,10 +86,33 @@ describe('repo-template assembly', () => {
     assemble(tmpDir, { ...tokens, __SCHEMA_VERSION__: '1' });
     const files = collectAllFiles(tmpDir).map((f) => path.relative(tmpDir, f));
     const forbidden = files.filter(
-      (f) => /README|CONTRIBUTING|LICENSE/i.test(f) || f.endsWith('log.md') || f.endsWith('schema.md'),
+      (f) =>
+        /README|CONTRIBUTING|LICENSE/i.test(f) ||
+        f.endsWith('log.md') ||
+        f.endsWith('schema.md') ||
+        f === 'hooks.json' ||
+        f === '.pdlc/hooks.json' ||
+        f === '.pdlc/pdlc-sync.mjs',
     );
     expect(forbidden).toEqual([]);
     expect(fs.existsSync(path.join(tmpDir, '.pdlc/migrations'))).toBe(false);
+  });
+
+  it('renames dot.-prefixed masters to real dotfiles and leaks no dot. names', () => {
+    assemble(tmpDir, { ...tokens, __SCHEMA_VERSION__: '1' });
+    const files = collectAllFiles(tmpDir).map((f) => path.relative(tmpDir, f));
+    expect(files).toContain('.gitignore');
+    expect(files).toContain('.gitattributes');
+    const leaked = files.filter((f) => path.basename(f).startsWith('dot.'));
+    expect(leaked).toEqual([]);
+    expect(fs.readFileSync(path.join(tmpDir, '.gitignore'), 'utf8')).toContain('.pdlc/local/');
+    expect(fs.readFileSync(path.join(tmpDir, '.gitattributes'), 'utf8')).toContain('**/index.md merge=union');
+  });
+
+  it('leaves the checked-in .pdlc/hooks/session-init.sh executable', () => {
+    assemble(tmpDir, { ...tokens, __SCHEMA_VERSION__: '1' });
+    const mode = fs.statSync(path.join(tmpDir, '.pdlc/hooks/session-init.sh')).mode;
+    expect(mode & 0o111).not.toBe(0);
   });
 });
 

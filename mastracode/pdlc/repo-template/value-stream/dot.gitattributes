@@ -1,0 +1,3 @@
+**/index.md merge=union
+/index.md !merge
+/products/*/index.md !merge
