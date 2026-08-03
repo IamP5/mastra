@@ -454,16 +454,20 @@ export function checkL1(root, docs, registry, bundles, inScope) {
 // L2 — required fields, closed enums, conditionals, immutability
 // ---------------------------------------------------------------------------
 
-const ENUM_FIELDS = {
-  status: 'status',
-  category: 'category',
-  importance: 'importance',
-  evidence_strength: 'evidence_strength',
-  method: 'method',
-  source: 'source',
-  cadence: 'cadence',
-  question_type: 'question_type',
-};
+// Structural (non-enum) keys that can appear on a type definition. Everything
+// else whose value is an array of strings is treated as a closed enum set —
+// this is derived from the registry rather than hand-maintained so a new
+// registry-declared enum (e.g. Discovery.outcome, Evidence.strength) is
+// enforced automatically without a checker change.
+const TYPE_DEF_STRUCTURAL_KEYS = new Set(['dirs', 'bundle', 'entry_file', 'required', 'links', 'cross_bundle', 'indexed', 'immutable']);
+
+function enumFieldsOf(typeDef) {
+  return Object.keys(typeDef).filter((key) => {
+    if (TYPE_DEF_STRUCTURAL_KEYS.has(key)) return false;
+    const value = typeDef[key];
+    return Array.isArray(value) && value.every((v) => typeof v === 'string');
+  });
+}
 
 function isEmptyValue(v) {
   return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
@@ -503,7 +507,7 @@ export function checkL2(root, docs, registry, bundles, inScope) {
       findings.push(finding(2, 'error', root, doc.absPath, 'missing required field "description"'));
     }
 
-    for (const enumField of Object.keys(ENUM_FIELDS)) {
+    for (const enumField of enumFieldsOf(typeDef)) {
       if (typeDef[enumField] && fm[enumField] !== undefined && fm[enumField] !== '') {
         if (!typeDef[enumField].includes(fm[enumField])) {
           findings.push(

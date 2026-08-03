@@ -224,6 +224,24 @@ describe('okf-check: L2 fields', () => {
     expect(findings.some((f: any) => f.layer === 2 && f.severity === 'error' && /superseded_by/.test(f.msg))).toBe(true);
   });
 
+  it('fails when a resolved Discovery has a value outside the closed outcome enum', () => {
+    corrupt((dir) => {
+      const p = path.join(dir, 'products/checkout/discoveries/competitor-tracking/discovery.md');
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('outcome: promoted', 'outcome: bogus'));
+    });
+    const findings = runCheck(tmpDir, undefined);
+    expect(findings.some((f: any) => f.layer === 2 && f.severity === 'error' && /closed set/.test(f.msg))).toBe(true);
+  });
+
+  it('fails when an Evidence doc has a value outside the closed strength enum', () => {
+    corrupt((dir) => {
+      const p = path.join(dir, 'products/checkout/evidence/trial-stalls.md');
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('strength: emerging', 'strength: bogus'));
+    });
+    const findings = runCheck(tmpDir, undefined);
+    expect(findings.some((f: any) => f.layer === 2 && f.severity === 'error' && /closed set/.test(f.msg))).toBe(true);
+  });
+
   it('fails when a pushed BacklogItem is missing tracker_url', () => {
     corrupt((dir) => {
       const p = path.join(dir, 'products/checkout/backlog/benchmark-sweeps-slice.md');
@@ -296,6 +314,21 @@ describe('okf-check: L3 index, link, and containment integrity', () => {
     corrupt((dir) => {
       const p = path.join(dir, 'products/checkout/opportunities/competitor-blindness.md');
       fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('parent: ../outcomes/activation.md', 'parent: ../outcomes/does-not-exist.md'));
+    });
+    const findings = runCheck(tmpDir, undefined);
+    expect(findings.some((f: any) => f.layer === 3 && f.severity === 'error' && /does not resolve/.test(f.msg))).toBe(true);
+  });
+
+  it('fails when a pivoted Discovery has a superseded_by link that does not resolve', () => {
+    corrupt((dir) => {
+      const p = path.join(dir, 'products/checkout/discoveries/competitor-tracking/discovery.md');
+      fs.writeFileSync(
+        p,
+        fs
+          .readFileSync(p, 'utf8')
+          .replace('outcome: promoted', 'outcome: pivoted')
+          .replace('superseded_by: ""', 'superseded_by: ../does-not-exist/discovery.md'),
+      );
     });
     const findings = runCheck(tmpDir, undefined);
     expect(findings.some((f: any) => f.layer === 3 && f.severity === 'error' && /does not resolve/.test(f.msg))).toBe(true);

@@ -72,6 +72,8 @@ describe('types.yaml registry', () => {
     const registry = loadRegistry();
     const discovery = registry.types.Discovery;
     expect(discovery.status).toEqual(['charting', 'active', 'resolved', 'parked', 'abandoned']);
+    expect(discovery.outcome).toEqual(['promoted', 'killed', 'pivoted']);
+    expect(discovery.links.superseded_by).toEqual(['Discovery']);
   });
 
   it('sets bundle: per type per the ticket-06 deltas landed at v1', () => {

@@ -51,7 +51,8 @@ types:
     bundle: any
     required: [title, description, status, opportunity]
     status: [charting, active, resolved, parked, abandoned]
-    links: { opportunity: [Opportunity], resolved_into: [Spec] }
+    outcome: [promoted, killed, pivoted]
+    links: { opportunity: [Opportunity], resolved_into: [Spec], superseded_by: [Discovery] }
 
   Question:
     dirs: ["discoveries/*/questions"]
