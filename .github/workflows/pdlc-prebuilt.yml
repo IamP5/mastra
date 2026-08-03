@@ -1,0 +1,69 @@
+name: pdlc-studio Prebuilt Server
+
+# Produces mastracode/pdlc/server/ — the CI-prebuilt server+SPA ticket 17
+# ships in the pdlc-studio package (see mastracode/pdlc/scripts/build-server.mjs).
+# Not wired into prebuild.yml's per-PR gating yet (that file selects which
+# suites run per PR based on affected files); this workflow is invoked
+# manually / on-demand until the self-contained install path is proven out
+# in practice, per the ticket's "B and A must not be hostage to C" note.
+
+on:
+  workflow_dispatch:
+    inputs:
+      self_contained:
+        description: 'Run the self-contained (file: pnpm-override) install step'
+        type: boolean
+        default: false
+  push:
+    branches: [pdlc-phase-1]
+    paths:
+      - 'mastracode/**'
+      - 'packages/core/**'
+      - '.github/workflows/pdlc-prebuilt.yml'
+
+permissions: {}
+
+jobs:
+  build-server:
+    name: Build pdlc-studio prebuilt server
+    runs-on: starsling-ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:rw' || 'remote:rw' }}
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Cache turbo build setup
+        if: ${{ env.TURBO_TOKEN == '' }}
+        uses: actions/cache@v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
+      - name: Build the prebuilt server+SPA
+        working-directory: mastracode/pdlc
+        run: |
+          if [ "${{ inputs.self_contained }}" = "true" ]; then
+            node scripts/build-server.mjs --self-contained
+          else
+            node scripts/build-server.mjs
+          fi
+
+      - name: Upload prebuilt server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdlc-studio-server
+          path: mastracode/pdlc/server/
+          retention-days: 7
+          if-no-files-found: error

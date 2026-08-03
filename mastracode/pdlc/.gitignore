@@ -1,0 +1,5 @@
+# CI-prebuilt server+SPA (ticket 17) — produced by scripts/build-server.mjs,
+# never hand-built or committed. See src/serve.ts's resolveServerDir for the
+# monorepo-dev fallback that runs mastracode/web/.mastra/output in place
+# instead when this directory is absent.
+/server

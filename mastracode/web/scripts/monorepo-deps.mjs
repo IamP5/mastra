@@ -15,8 +15,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Package name -> monorepo directory, relative to mastracode/web. */
-const LINKED_PACKAGES = {
+/**
+ * Package name -> monorepo directory, relative to mastracode/web. Exported so
+ * `mastracode/pdlc/scripts/build-server.mjs` can reuse the same set when
+ * mapping unpublished monorepo-internal deps to `file:` overrides for the
+ * self-contained server install (ticket 17 §C) — one list, not two drifting
+ * copies.
+ */
+export const LINKED_PACKAGES = {
   '@mastra/auth-workos': '../../auth/workos',
   '@mastra/client-js': '../../client-sdks/client-js',
   '@mastra/code-sdk': '../sdk',
@@ -126,20 +132,26 @@ async function run(command) {
   }
 }
 
-const [mode, ...rest] = process.argv.slice(2);
-const command = rest[0] === '--' ? rest.slice(1) : rest;
+// Only run the CLI dispatch when this file is the invoked script — importing
+// `LINKED_PACKAGES` from another module (build-server.mjs) must not also run
+// pin/link/run as a side effect of the import.
+const invokedDirectly = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) {
+  const [mode, ...rest] = process.argv.slice(2);
+  const command = rest[0] === '--' ? rest.slice(1) : rest;
 
-switch (mode) {
-  case 'pin':
-    pin();
-    break;
-  case 'link':
-    link();
-    break;
-  case 'run':
-    await run(command);
-    break;
-  default:
-    console.error('monorepo-deps: usage: monorepo-deps.mjs <pin|link|run -- <cmd...>>');
-    process.exit(1);
+  switch (mode) {
+    case 'pin':
+      pin();
+      break;
+    case 'link':
+      link();
+      break;
+    case 'run':
+      await run(command);
+      break;
+    default:
+      console.error('monorepo-deps: usage: monorepo-deps.mjs <pin|link|run -- <cmd...>>');
+      process.exit(1);
+  }
 }

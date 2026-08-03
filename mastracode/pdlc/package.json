@@ -7,7 +7,8 @@
   "files": [
     "dist",
     "harness",
-    "repo-template"
+    "repo-template",
+    "server"
   ],
   "bin": {
     "pdlc": "./dist/cli.js"
@@ -16,6 +17,7 @@
     "cli": "tsx src/main.ts",
     "check": "tsc --noEmit",
     "build": "tsup --silent --config tsup.config.ts",
+    "build:server": "node scripts/build-server.mjs",
     "test": "vitest"
   },
   "license": "Apache-2.0",
