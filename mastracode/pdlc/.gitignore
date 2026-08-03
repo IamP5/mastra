@@ -3,3 +3,7 @@
 # monorepo-dev fallback that runs mastracode/web/.mastra/output in place
 # instead when this directory is absent.
 /server
+
+# Release staging + tarball output (ticket 18) — produced by
+# scripts/build-release.mjs, never hand-built or committed.
+/release

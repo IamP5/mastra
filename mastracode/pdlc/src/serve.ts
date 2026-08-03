@@ -15,6 +15,8 @@ import { existsSync } from 'node:fs';
 import net from 'node:net';
 import { join, resolve } from 'node:path';
 
+import { readStudioConfig } from './studio-config.js';
+
 /** Header the CLI's readiness poll (and any programmatic caller) uses instead of the cookie exchange. */
 const BOOT_TOKEN_HEADER = 'x-pdlc-boot-token';
 
@@ -61,6 +63,10 @@ export interface BuildServerEnvArgs {
  * different bundle than what the CLI printed (see risk notes).
  */
 export function buildServerEnv({ repoRoot, mount, serverDir, pkgRoot, port, token }: BuildServerEnvArgs): Record<string, string> {
+  // ticket 18 §B: PDLC_ONBOARDED comes from the CLI's already-resolved
+  // studio.json, never re-read by the server — pdlc-fold.ts:173 folds this
+  // straight into runtimeConfig.pdlc.onboarded, which gates the wizard.
+  const onboarded = readStudioConfig().onboarded;
   return {
     PDLC_STUDIO: '1',
     PDLC_REPO_ROOT: repoRoot,
@@ -70,6 +76,7 @@ export function buildServerEnv({ repoRoot, mount, serverDir, pkgRoot, port, toke
     PORT: String(port),
     MASTRA_HOST: '127.0.0.1',
     PDLC_BOOT_TOKEN: token,
+    PDLC_ONBOARDED: onboarded ? '1' : '0',
   };
 }
 

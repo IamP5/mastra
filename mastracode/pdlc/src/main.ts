@@ -41,13 +41,16 @@ import { setupDebugLogging } from '@mastra/code-sdk/utils/debug-log';
 import { drainPipedStdin, reopenStdinFromTTY } from '@mastra/code-sdk/utils/stdin-pipe';
 import { releaseAllThreadLocks } from '@mastra/code-sdk/utils/thread-lock';
 import { applyThemeMode, MastraTUI } from 'mastracode/tui';
+import { resolveNoRepoBoot } from './boot-repo.js';
 import { buildPdlcCreateOptions } from './create-options.js';
+import { provisionDemoStream } from './demo.js';
 import { runDoctor } from './doctor.js';
 import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
 import { JoinInputError, runJoinCommand } from './join.js';
 import { runMigrate } from './migrate.js';
 import { findRepoRoot, resolveMounts, selectMount, stripBooleanFlag, stripMountFlag, stripValueFlag } from './mount.js';
 import { resolveServerDir, runStudio } from './serve.js';
+import { readStudioConfig, recordRepoUsed } from './studio-config.js';
 import { getCurrentVersion } from './version.js';
 
 /** Absolute pdlc package root — `harness/` and (when shipped) `server/` live here. */
@@ -71,15 +74,44 @@ function isTruthyEnv(name: string): boolean {
  */
 async function resolveMountOrExit(mountArg: string | undefined): Promise<{ repoRoot: string; mount: string }> {
   const cwd = process.cwd();
-  const repoRoot = findRepoRoot(cwd);
-  if (!repoRoot) {
-    process.stderr.write('pdlc: run inside a value-stream repo, or pdlc init to create one.\n');
-    process.exit(1);
+  const dispatch = resolveNoRepoBoot({
+    cwd,
+    pkgRoot,
+    isTTY: Boolean(process.stdin.isTTY),
+    findRepoRoot,
+    resolveServerDir,
+    readStudioConfig,
+    recordRepoUsed,
+    provisionDemoStream,
+  });
+
+  let repoRoot: string;
+  switch (dispatch.kind) {
+    case 'found':
+    case 'last-repo':
+      repoRoot = dispatch.repoRoot;
+      break;
+    case 'demo':
+      if (dispatch.created) {
+        process.stderr.write(`pdlc: no value-stream repo found — provisioned a demo stream at ${dispatch.repoRoot}\n`);
+      }
+      repoRoot = dispatch.repoRoot;
+      break;
+    case 'no-repo-exit':
+    default:
+      process.stderr.write('pdlc: run inside a value-stream repo, or pdlc init to create one.\n');
+      return process.exit(1);
   }
 
   const bundles = await resolveMounts(repoRoot);
   try {
     const mount = selectMount({ repoRoot, bundles, cwd, mountArg });
+    // Best-effort — a failed studio.json write must never block boot.
+    try {
+      recordRepoUsed(repoRoot);
+    } catch {
+      // ignored
+    }
     return { repoRoot, mount };
   } catch (error) {
     process.stderr.write(`pdlc: ${error instanceof Error ? error.message : String(error)}\n`);

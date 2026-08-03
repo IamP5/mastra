@@ -7,6 +7,7 @@
   "files": [
     "dist",
     "harness",
+    "demo-stream",
     "migrations",
     "repo-template",
     "server"
@@ -19,6 +20,7 @@
     "check": "tsc --noEmit",
     "build": "tsup --silent --config tsup.config.ts",
     "build:server": "node scripts/build-server.mjs",
+    "build:release": "node scripts/build-release.mjs",
     "test": "vitest"
   },
   "license": "Apache-2.0",

@@ -74,26 +74,55 @@ describe('resolveServerDir', () => {
 });
 
 describe('buildServerEnv', () => {
-  it('builds the exact env map', () => {
+  afterEach(() => {
+    delete process.env.PDLC_STUDIO_CONFIG;
+  });
+
+  it('builds the exact env map, reading PDLC_ONBOARDED off studio.json', () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-serve-env-'));
+    const configPath = path.join(workDir, 'studio.json');
+    fs.writeFileSync(configPath, JSON.stringify({ onboarded: true, repos: [], lastRepo: null }));
+    process.env.PDLC_STUDIO_CONFIG = configPath;
+
+    try {
+      const env = buildServerEnv({
+        repoRoot: '/repo',
+        mount: '/repo/products/checkout',
+        serverDir: '/pkg/server',
+        pkgRoot: '/pkg',
+        port: 4711,
+        token: 'tok123',
+      });
+
+      expect(env).toEqual({
+        PDLC_STUDIO: '1',
+        PDLC_REPO_ROOT: '/repo',
+        PDLC_MOUNT: '/repo/products/checkout',
+        PDLC_HARNESS_DIR: path.join('/pkg', 'harness'),
+        MASTRACODE_UI_DIST: path.join('/pkg/server', 'ui'),
+        PORT: '4711',
+        MASTRA_HOST: '127.0.0.1',
+        PDLC_BOOT_TOKEN: 'tok123',
+        PDLC_ONBOARDED: '1',
+      });
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults PDLC_ONBOARDED to "0" when studio.json has never been written', () => {
+    process.env.PDLC_STUDIO_CONFIG = path.join(os.tmpdir(), `pdlc-serve-env-missing-${process.pid}`, 'studio.json');
+
     const env = buildServerEnv({
       repoRoot: '/repo',
-      mount: '/repo/products/checkout',
+      mount: '/repo',
       serverDir: '/pkg/server',
       pkgRoot: '/pkg',
-      port: 4711,
-      token: 'tok123',
+      port: 4712,
+      token: 'tok456',
     });
 
-    expect(env).toEqual({
-      PDLC_STUDIO: '1',
-      PDLC_REPO_ROOT: '/repo',
-      PDLC_MOUNT: '/repo/products/checkout',
-      PDLC_HARNESS_DIR: path.join('/pkg', 'harness'),
-      MASTRACODE_UI_DIST: path.join('/pkg/server', 'ui'),
-      PORT: '4711',
-      MASTRA_HOST: '127.0.0.1',
-      PDLC_BOOT_TOKEN: 'tok123',
-    });
+    expect(env.PDLC_ONBOARDED).toBe('0');
   });
 });
 
