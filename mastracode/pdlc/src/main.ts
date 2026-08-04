@@ -58,6 +58,16 @@ import { getCurrentVersion } from './version.js';
 /** Absolute pdlc package root — `harness/` and (when shipped) `server/` live here. */
 const pkgRoot = fileURLToPath(new URL('..', import.meta.url));
 
+// `--version`/`-v`: the ONLY self-check install.sh performs on a fresh
+// install (step 8). Must short-circuit here, at module top level — before
+// mount resolution, before `main()` is ever invoked, and crucially before the
+// `process.on('exit', ...)` terminal-reset handler below is registered — so
+// stdout carries nothing but the bare version string, never escape codes.
+if (process.argv.includes('--version') || process.argv.includes('-v')) {
+  console.log(getCurrentVersion());
+  process.exit(0);
+}
+
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
 let mcpManager: Awaited<ReturnType<typeof createMastraCode>>['mcpManager'];
 let hookManager: Awaited<ReturnType<typeof createMastraCode>>['hookManager'];
