@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { cmdSessionInit } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { runShare, type ShareExec } from '../src/share.js';
-import { cleanupSyncRepo, makeSyncRepo, readFile, type SyncRepo } from './fixtures/sync-repo';
+import { cleanupSyncRepo, makeSyncRepo, readFile, setSyncYamlRemote, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
 
@@ -284,7 +284,12 @@ describe('runShare — PM-facing failures never splice in raw gh/git stderr (fin
 // remotes. Prove the full self-healing sequence offline (acceptance #4).
 // ---------------------------------------------------------------------------
 
-/** Writes an executable Node shim named "gh" that fakes just enough of the CLI for share.ts's sequence. */
+/**
+ * Writes an executable Node shim named "gh" that fakes just enough of the
+ * CLI for share.ts's sequence — including `repo view` (findings 2+3), which
+ * the provenance/privacy check runs against any pre-existing `origin`
+ * before ever reusing it.
+ */
 function writeGhShim(shimDir: string, bareRemoteDir: string): void {
   const shimPath = path.join(shimDir, 'gh');
   const script = `#!/usr/bin/env node
@@ -309,11 +314,36 @@ if (cmd === 'repo' && sub === 'create') {
   }
   process.exit(0);
 }
+if (cmd === 'repo' && sub === 'view') {
+  process.stdout.write(JSON.stringify({
+    visibility: process.env.FAKE_GH_VISIBILITY || 'PRIVATE',
+    viewerPermission: process.env.FAKE_GH_VIEWER_PERMISSION || 'ADMIN',
+  }));
+  process.exit(process.env.FAKE_GH_VIEW_FAIL === '1' ? 1 : 0);
+}
 process.exit(1);
 `;
   fs.writeFileSync(shimPath, script);
   fs.chmodSync(shimPath, 0o755);
   void bareRemoteDir;
+}
+
+/**
+ * Wraps a `ShareExec` so `git remote get-url origin` reports a fixed
+ * github.com URL, while every other command (including the real push/fetch
+ * that actually needs to reach the local bare remote) passes straight
+ * through unchanged. This is what lets these offline tests satisfy the
+ * new provenance check (findings 2+3, which requires a real github.com host)
+ * without a real GitHub remote ever existing — `git remote get-url`
+ * transparently expands any `url.<x>.insteadOf` rewrite, which would defeat
+ * a rewrite-based approach, so faking the reported URL directly at this
+ * layer is the simplest thing that's still honest about what's exercised.
+ */
+function withFakeGithubOriginUrl(base: ShareExec, githubUrl: string): ShareExec {
+  return (cmd, args, cwd, env) => {
+    if (isGitRemoteGetUrl(cmd, args)) return `${githubUrl}\n`;
+    return base(cmd, args, cwd, env);
+  };
 }
 
 function shimEnv(shimDir: string, bareRemoteDir: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -326,7 +356,8 @@ function shimEnv(shimDir: string, bareRemoteDir: string, extra: Record<string, s
 }
 
 function makeShimExec(env: NodeJS.ProcessEnv): ShareExec {
-  return (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).toString();
+  return (cmd, args, cwd, callEnv) =>
+    execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...callEnv } }).toString();
 }
 
 describe('runShare — integration, fake gh shim on PATH, offline', () => {
@@ -378,30 +409,39 @@ describe('runShare — integration, fake gh shim on PATH, offline', () => {
     fs.rmSync(shimDir, { recursive: true, force: true });
   });
 
-  it('crash between create and flip (finding 3): the retry finds origin already wired, skips re-creating it, and finishes idempotently', async () => {
+  it('crash between create and flip (finding 3): the retry finds a verified origin already wired, skips re-creating it, and finishes idempotently', async () => {
     repo = makeSyncRepo();
     const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-shim-'));
     const bareRemoteDir = path.join(shimDir, 'origin.git');
     writeGhShim(shimDir, bareRemoteDir);
     const env = shimEnv(shimDir, bareRemoteDir);
+    // Findings 2+3: the retry's provenance check requires a real
+    // github.com origin URL — fake the `git remote get-url origin` report
+    // (see withFakeGithubOriginUrl) while every real git operation still
+    // reaches the local bare dir, and the shim answers `gh repo view` with
+    // PRIVATE/ADMIN so the check passes for this legitimate retry.
+    const githubUrl = 'https://github.com/acme/origin.git';
 
     // First attempt: everything runs for real (gh repo create really wires
     // up "origin" locally) EXCEPT the very next step — flipping sync.yaml's
     // `remote` to "origin" — which is made to throw, simulating a process
     // crash landing exactly in the gap this finding is about.
+    // No URL faking needed on this first attempt: "origin" genuinely
+    // doesn't exist yet, so `git remote get-url origin` naturally throws
+    // and `gh repo create` really runs, wiring up a real local origin —
+    // exactly what the retry below needs to find already there.
     let flipAttempts = 0;
-    const crashOnFirstFlipExec: ShareExec = (cmd, args, cwd) => {
+    const crashOnFirstFlipExec: ShareExec = (cmd, args, cwd, callEnv) => {
       if (isRemoteSetOrigin(cmd, args)) {
         flipAttempts++;
         if (flipAttempts === 1) throw new Error('simulated crash: process died before the origin flip landed');
       }
-      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).toString();
+      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...callEnv } }).toString();
     };
 
-    // The shim always wires the bare remote up as a dir literally named
-    // "origin.git" (see writeGhShim) regardless of the requested repo name —
-    // pass a matching `repo` so step 4b's "does the existing origin match
-    // what we're about to (re)create" check has something real to compare.
+    // repoName "origin" matches the fake github.com URL's basename
+    // (acme/origin.git) so step 4b's "does the existing origin match what
+    // we're about to (re)create" check has something real to compare.
     const first = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'origin' }, { exec: crashOnFirstFlipExec });
     expect(first.state).toBe('needs-you');
     // Retriable, not stranded: remote is "pending" (from step 4a), and the
@@ -413,10 +453,10 @@ describe('runShare — integration, fake gh shim on PATH, offline', () => {
     // Retry: a plain shim exec, counting `gh repo create` invocations —
     // idempotent step 4b must skip it entirely this time.
     let createCalls = 0;
-    const retryExec: ShareExec = (cmd, args, cwd) => {
+    const retryExec: ShareExec = withFakeGithubOriginUrl((cmd, args, cwd, callEnv) => {
       if (isGhRepoCreate(cmd, args)) createCalls++;
-      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env }).toString();
-    };
+      return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...callEnv } }).toString();
+    }, githubUrl);
     const second = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'origin' }, { exec: retryExec });
     expect(second.state, JSON.stringify(second)).toBe('ok');
     expect(createCalls).toBe(0);
@@ -427,6 +467,67 @@ describe('runShare — integration, fake gh shim on PATH, offline', () => {
       encoding: 'utf8',
     }).trim();
     expect(upstream).toBe('origin/main');
+
+    fs.rmSync(shimDir, { recursive: true, force: true });
+  });
+
+  it('planted non-GitHub origin with matching basename refuses and never pushes (findings 2+3)', async () => {
+    repo = makeSyncRepo();
+    // Plant a plain non-GitHub "origin" whose basename happens to match the
+    // repo name, marking sync.yaml "pending" first (so the "remote must be
+    // pending" leg alone can't be what trips the refusal) to isolate the
+    // GitHub-host check.
+    const plantedBareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-planted-origin-'));
+    execFileSync('git', ['init', '--bare', '-q', path.join(plantedBareDir, 'payments.git')]);
+    execFileSync('git', ['remote', 'add', 'origin', path.join(plantedBareDir, 'payments.git')], { cwd: repo.repoRoot });
+    setSyncYamlRemote(repo.repoRoot, 'pending');
+
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-shim-'));
+    const bareRemoteDir = path.join(shimDir, 'origin.git');
+    // A shim whose `repo create`/`repo view` branches would prove a bug in
+    // this test's expectations if ever reached — the refusal must happen
+    // before either is called.
+    const shimPath = path.join(shimDir, 'gh');
+    fs.writeFileSync(
+      shimPath,
+      `#!/usr/bin/env node
+const [, , cmd, sub] = process.argv;
+if (cmd === 'auth' && sub === 'status') process.exit(0);
+process.exit(1); // repo create / repo view must never be reached
+`,
+    );
+    fs.chmodSync(shimPath, 0o755);
+    const env = shimEnv(shimDir, bareRemoteDir);
+
+    const result = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'payments' }, { exec: makeShimExec(env) });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).toMatch(/unexpected remote/i);
+    expect(result.message).toContain(path.join(plantedBareDir, 'payments.git'));
+
+    // Never pushed — remote is still "pending", never flipped to "origin".
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: pending$/m);
+
+    fs.rmSync(plantedBareDir, { recursive: true, force: true });
+    fs.rmSync(shimDir, { recursive: true, force: true });
+  });
+
+  it('matching-basename origin that is PUBLIC refuses and never pushes (findings 2+3)', async () => {
+    repo = makeSyncRepo();
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-gh-shim-'));
+    const bareRemoteDir = path.join(shimDir, 'origin.git');
+    writeGhShim(shimDir, bareRemoteDir);
+    const githubUrl = 'https://github.com/acme/payments.git';
+    execFileSync('git', ['remote', 'add', 'origin', githubUrl], { cwd: repo.repoRoot });
+    setSyncYamlRemote(repo.repoRoot, 'pending');
+
+    const env = shimEnv(shimDir, bareRemoteDir, { FAKE_GH_VISIBILITY: 'PUBLIC' });
+
+    const result = await runShare({ repoRoot: repo.repoRoot, mount: repo.repoRoot, repo: 'payments' }, { exec: makeShimExec(env) });
+    expect(result.state).toBe('needs-you');
+    expect(result.message).toMatch(/unexpected remote/i);
+
+    // Never pushed — remote is still "pending", never flipped to "origin".
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: pending$/m);
 
     fs.rmSync(shimDir, { recursive: true, force: true });
   });

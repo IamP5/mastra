@@ -54,15 +54,27 @@ export interface ShareResult {
   repoUrl?: string;
 }
 
-/** Sync exec — args in, stdout out, throws on nonzero exit (execFileSync's own contract). */
-export type ShareExec = (cmd: string, args: string[], cwd: string) => string;
+/**
+ * Sync exec — args in, stdout out, throws on nonzero exit (execFileSync's
+ * own contract). The optional `env` (findings 1+4) is how the two
+ * `pdlc-sync.mjs remote --set` calls below hand `cmdRemote` its
+ * PDLC_SHARE_FLOW=1 handshake — the mechanism `cmdRemote` uses to refuse
+ * any invocation that didn't come from this flow, whatever shape the CLI
+ * command string arrived in.
+ */
+export type ShareExec = (cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => string;
 
 export interface ShareDeps {
   exec: ShareExec;
 }
 
-export function defaultShareExec(cmd: string, args: string[], cwd: string): string {
-  return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).toString();
+export function defaultShareExec(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): string {
+  return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: env ?? process.env }).toString();
+}
+
+/** Env for the two subprocess calls that flip sync.yaml's `remote` key — the handshake `cmdRemote` requires (findings 1+4). */
+function shareFlowEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, PDLC_SHARE_FLOW: '1' };
 }
 
 function syncScriptPath(repoRoot: string): string {
@@ -86,6 +98,22 @@ function repoNameFromRemoteUrl(url: string): string {
   const trimmed = url.trim().replace(/\.git$/, '');
   const parts = trimmed.split(/[/:]/).filter(Boolean);
   return parts[parts.length - 1] ?? '';
+}
+
+/**
+ * Parses a git remote URL into "owner/repo" iff it points at github.com —
+ * used to verify a pre-existing `origin` before ever reusing it (findings
+ * 2+3). Returns undefined for any non-GitHub host, including bare/file
+ * paths, other forges, or anything a basename-only check can't tell apart
+ * from a real prior `gh repo create`.
+ */
+function githubOwnerRepoFromUrl(url: string): string | undefined {
+  const trimmed = url.trim().replace(/\.git$/, '');
+  const sshMatch = trimmed.match(/^(?:ssh:\/\/)?git@github\.com[:/]([^/]+)\/([^/]+)$/);
+  if (sshMatch) return `${sshMatch[1]}/${sshMatch[2]}`;
+  const httpsMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)$/);
+  if (httpsMatch) return `${httpsMatch[1]}/${httpsMatch[2]}`;
+  return undefined;
 }
 
 /**
@@ -177,7 +205,7 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
   if (remoteState.remote !== 'pending') {
     const pendingArgs = ['remote', '--set', 'pending'];
     try {
-      const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...pendingArgs], repoRoot);
+      const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...pendingArgs], repoRoot, shareFlowEnv());
       const pending = JSON.parse(out) as { ok: boolean; reason?: string };
       if (!pending.ok) {
         return {
@@ -202,18 +230,59 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
   // this repo name and skip straight to the flip, rather than re-issuing
   // `gh repo create`, which would fail "already exists" and strand every
   // subsequent retry.
-  let originAlreadyWired = false;
+  let existingUrl: string | undefined;
   try {
-    const existingUrl = deps.exec('git', ['remote', 'get-url', 'origin'], repoRoot);
-    originAlreadyWired = true;
+    existingUrl = deps.exec('git', ['remote', 'get-url', 'origin'], repoRoot).trim();
+  } catch {
+    existingUrl = undefined;
+  }
+
+  let originAlreadyWired = false;
+  if (existingUrl !== undefined) {
     if (repoNameFromRemoteUrl(existingUrl) !== repoName) {
       return {
         state: 'needs-you',
         message: 'A different shared copy is already linked here — nothing was changed. Try again in a moment.',
       };
     }
-  } catch {
-    originAlreadyWired = false;
+
+    // Findings 2+3: a basename match alone is not proof this `origin` is
+    // this flow's own crash residue — verify provenance and privacy before
+    // ever reusing it. Any mismatch refuses outright and pushes nothing.
+    //   (a) it must be a real GitHub remote (not some other host or a bare
+    //       local path a PM — or something else — wired up independently);
+    //   (b) `gh repo view` must confirm it's PRIVATE and we're an ADMIN on
+    //       it, never trusted on say-so;
+    //   (c) sync.yaml's own `remote` must already say "pending" — a wired
+    //       `origin` while it still says "none" cannot be this flow's own
+    //       crash residue (step 4a always runs first) and must refuse.
+    const ownerRepo = githubOwnerRepoFromUrl(existingUrl);
+    if (!ownerRepo || remoteState.remote !== 'pending') {
+      return {
+        state: 'needs-you',
+        message: `An unexpected remote is already linked here (${existingUrl}) — nothing was shared. Ask a teammate familiar with git to check it before trying again.`,
+      };
+    }
+
+    let view: { visibility?: string; viewerPermission?: string };
+    try {
+      const viewOut = deps.exec('gh', ['repo', 'view', ownerRepo, '--json', 'visibility,viewerPermission'], repoRoot);
+      view = JSON.parse(viewOut) as { visibility?: string; viewerPermission?: string };
+    } catch (err) {
+      return {
+        state: 'needs-you',
+        message: `An unexpected remote is already linked here (${existingUrl}) — nothing was shared. Ask a teammate familiar with git to check it before trying again.`,
+        detail: execMessage(err),
+      };
+    }
+    if (view.visibility !== 'PRIVATE' || view.viewerPermission !== 'ADMIN') {
+      return {
+        state: 'needs-you',
+        message: `An unexpected remote is already linked here (${existingUrl}) — nothing was shared. Ask a teammate familiar with git to check it before trying again.`,
+      };
+    }
+
+    originAlreadyWired = true;
   }
 
   if (!originAlreadyWired) {
@@ -245,7 +314,7 @@ export async function runShare(params: ShareParams, deps: ShareDeps = { exec: de
   const remoteArgs = ['remote', '--set', 'origin', ...(params.cadence ? ['--cadence', params.cadence] : [])];
   let flip: { ok: boolean; reason?: string };
   try {
-    const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...remoteArgs], repoRoot);
+    const out = deps.exec(process.execPath, [syncScriptPath(repoRoot), ...remoteArgs], repoRoot, shareFlowEnv());
     flip = JSON.parse(out) as { ok: boolean; reason?: string };
   } catch (err) {
     return {
