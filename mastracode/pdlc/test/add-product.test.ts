@@ -70,17 +70,53 @@ describe('addProduct — green path', () => {
   });
 
   it('sources pdlc_schema from the root bundle index.md, even when it differs from the shipped types.yaml', () => {
-    // mutate the root bundle's pdlc_schema to simulate a repo mid-migration
+    // Bump the repo's *committed* schema to 2 everywhere the gate checks it —
+    // the root bundle, every existing product bundle, and the registry's
+    // schema_version — so the fixture's committed state is genuinely at
+    // schema 2 while the shipped/dist registry template (repo-template/pdlc/schema/types.yaml)
+    // stays at 1. This actually diverges the two sources: if addProduct ever
+    // read the shipped dist types.yaml (or a hardcoded "1") instead of the
+    // root bundle's current pdlc_schema, the new product would be stamped
+    // with the wrong value and this test would catch it.
     const rootIndexPath = path.join(repoRoot, 'index.md');
-    const original = fs.readFileSync(rootIndexPath, 'utf8');
-    fs.writeFileSync(rootIndexPath, original.replace('pdlc_schema: 1', 'pdlc_schema: 1'));
-    // (schema is currently 1 in both places; assert the sourced value equals the root's, not a hardcoded literal)
-    expect(original).toContain('pdlc_schema: 1');
+    const rootIndex = fs.readFileSync(rootIndexPath, 'utf8');
+    expect(rootIndex).toContain('pdlc_schema: 1');
+    fs.writeFileSync(rootIndexPath, rootIndex.replace('pdlc_schema: 1', 'pdlc_schema: 2'));
+
+    const productsDir = path.join(repoRoot, 'products');
+    const productIndexPaths = fs
+      .readdirSync(productsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => path.join(productsDir, e.name, 'index.md'));
+    expect(productIndexPaths.length).toBeGreaterThan(0);
+    for (const p of productIndexPaths) {
+      const contents = fs.readFileSync(p, 'utf8');
+      expect(contents).toContain('pdlc_schema: 1');
+      fs.writeFileSync(p, contents.replace('pdlc_schema: 1', 'pdlc_schema: 2'));
+    }
+
+    const typesYamlPath = path.join(repoRoot, '.pdlc/schema/types.yaml');
+    const typesYaml = fs.readFileSync(typesYamlPath, 'utf8');
+    expect(typesYaml).toContain('schema_version: 1');
+    fs.writeFileSync(typesYamlPath, typesYaml.replace('schema_version: 1', 'schema_version: 2'));
+
+    execFileSync('git', ['add', '.'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): migrate to schema 2'], {
+      cwd: repoRoot,
+      env: {
+        ...fixedOpts.env,
+        GIT_AUTHOR_NAME: fixedOpts.author.name,
+        GIT_AUTHOR_EMAIL: fixedOpts.author.email,
+        GIT_COMMITTER_NAME: 'pdlc-studio',
+        GIT_COMMITTER_EMAIL: 'pdlc-studio@localhost',
+      },
+    });
 
     addProduct(repoRoot, { productName: 'Payouts', productDesc: 'The payouts product.' }, fixedOpts);
 
     const productIndex = fs.readFileSync(path.join(repoRoot, 'products/payouts/index.md'), 'utf8');
-    expect(productIndex).toContain('pdlc_schema: 1');
+    expect(productIndex).toContain('pdlc_schema: 2');
+    expect(productIndex).not.toContain('pdlc_schema: 1');
   });
 });
 
