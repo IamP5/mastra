@@ -90,7 +90,12 @@ fi
 if [ -n "$PDLC_RELEASE_TARBALL_URL" ]; then
   TARBALL_URL="$PDLC_RELEASE_TARBALL_URL"
 elif [ "$PDLC_RELEASE_TAG" = "latest" ]; then
-  TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/latest/download/pdlc-studio.tar.gz"
+  # NOT releases/latest/download/... — GitHub's "latest release" resolution
+  # excludes prereleases, and the publish workflow always writes the literal
+  # tag "latest" (see .github/workflows/pdlc-prebuilt.yml), so resolve that
+  # tag directly rather than relying on GitHub's separate "latest release"
+  # concept, which the workflow's `prerelease` setting could otherwise defeat.
+  TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/download/latest/pdlc-studio.tar.gz"
 else
   TARBALL_URL="https://github.com/${PDLC_RELEASE_REPO}/releases/download/${PDLC_RELEASE_TAG}/pdlc-studio.tar.gz"
 fi
@@ -111,9 +116,12 @@ trap - EXIT
 # ---------------------------------------------------------------------------
 # 4. Private npm install — public deps only (the monorepo-internal closure is
 #    vendored as vendor/*.tgz + package.json overrides by build-release.mjs).
+#    `npm ci` (not `npm install`) so the shipped package-lock.json pins every
+#    public/transitive dep to exact resolved versions — deterministic across
+#    re-runs and reproducible for rollback to an older tarball.
 # ---------------------------------------------------------------------------
 log "installing dependencies (this can take a minute)"
-(cd "$APP_DIR" && "$NPM_BIN" install --omit=dev --no-audit --no-fund) || die "npm install failed inside $APP_DIR"
+(cd "$APP_DIR" && "$NPM_BIN" ci --omit=dev --no-audit --no-fund) || die "npm ci failed inside $APP_DIR"
 
 # ---------------------------------------------------------------------------
 # 5. bin/pdlc shim — always points at THIS install's private Node + app.
@@ -182,6 +190,13 @@ INSTALLED_VERSION="$("$SHIM_PATH" --version 2>/dev/null || true)"
 if [ -z "$INSTALLED_VERSION" ]; then
   die "install finished but \"$SHIM_PATH --version\" did not print anything — something is broken"
 fi
+# Require a semver-shaped value (e.g. "0.1.0") — guards against garbage
+# output (terminal escape codes, error text, help text) silently passing this
+# check just because it happened to be non-empty.
+case "$INSTALLED_VERSION" in
+  [0-9]*.[0-9]*.*) ;;
+  *) die "install finished but \"$SHIM_PATH --version\" printed something that doesn't look like a version: \"$INSTALLED_VERSION\"" ;;
+esac
 log "pdlc-studio $INSTALLED_VERSION installed"
 
 echo ""
