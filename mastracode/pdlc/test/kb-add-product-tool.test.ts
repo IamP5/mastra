@@ -8,8 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { scaffoldValueStream } from '../src/bootstrap/scaffold.js';
-import { buildKbAddProductTool } from '../src/tools/kb-add-product-tool.js';
+import { GateRedError, scaffoldValueStream } from '../src/bootstrap/scaffold.js';
+import { buildKbAddProductTool, translateAddProductError } from '../src/tools/kb-add-product-tool.js';
 
 type ToolExecute = (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -156,5 +156,39 @@ describe('kb_add_product — repo-local identity fallback', () => {
     } finally {
       fs.rmSync(localWorkDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('translateAddProductError — invariant 7 (never leak git/YAML vocabulary or the raw Error.message)', () => {
+  it('translates a "no author identity" reason into PM language with zero git vocabulary', () => {
+    const message = translateAddProductError(
+      new Error('no author identity available: pass opts.author, or set git config --global user.name/user.email'),
+    );
+    expect(message).not.toMatch(/git|config|commit/i);
+    expect(message).toMatch(/name.*email|email.*name/i);
+  });
+
+  it('falls back to a fixed PM-safe message that never contains the underlying Error.message', () => {
+    const raw = 'ENOENT: some obscure internal path /var/x/y/z failed unexpectedly';
+    const message = translateAddProductError(new Error(raw));
+    expect(message).not.toContain(raw);
+    expect(message).toBe("Couldn't add that product — nothing was changed. Try again, and if it keeps happening something needs a developer's eyes.");
+  });
+});
+
+describe('kb_add_product — GateRedError propagates out of execute (invariant 7: a red gate is a scaffolder bug, not a chat message)', () => {
+  it('throws instead of returning a needs-you message when the committed okf-check gate exits red', async () => {
+    // Corrupt the committed gate script itself so runGate deterministically
+    // fails, the same way a real scaffolder bug would — without needing to
+    // know okf-check.mjs's internal validation rules.
+    const gatePath = path.join(repoRoot, '.pdlc', 'okf-check.mjs');
+    fs.writeFileSync(gatePath, 'process.exit(1);\n');
+    execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-m', 'test: corrupt gate to force red'], { cwd: repoRoot, env: fixedOpts.env });
+
+    const tool = buildKbAddProductTool({ repoRoot, mount: repoRoot });
+    const execute = tool.execute as unknown as ToolExecute;
+
+    await expect(execute({ productName: 'Payouts', productDesc: 'The payouts product.' })).rejects.toThrow(GateRedError);
   });
 });
