@@ -89,8 +89,14 @@ export interface InitFlags {
  * Parses the non-interactive form: `pdlc init "Payments" --product Checkout
  * --product-desc "..." --stream-desc "..." --dir <path>`. The first
  * non-flag token (if any) is the stream name; every flag takes exactly one
- * value. Unknown flags are ignored here — main.ts has already stripped
- * `--mount`/`--help`/headless flags before this ever runs `init`.
+ * value. Unknown flags are ignored here.
+ *
+ * `-p`/`--prompt` are also recognized here purely as value-consuming flags
+ * (their value is discarded — `selectInitMode` is what actually reads them
+ * to pick headless mode): main.ts does NOT pre-strip them before `init`'s
+ * argv reaches this parser, so without an explicit case here `-p "hello
+ * there team"` would fall through to the positional branch and get
+ * misread as the stream name.
  */
 export function parseInitArgs(argv: string[]): InitFlags {
   const flags: InitFlags = {};
@@ -106,6 +112,8 @@ export function parseInitArgs(argv: string[]): InitFlags {
       flags.streamDesc = argv[++i];
     } else if (tok === '--dir') {
       flags.dir = argv[++i];
+    } else if (tok === '-p' || tok === '--prompt') {
+      i++; // consume and discard the prompt value — never a positional
     } else if (!sawPositional && tok !== undefined && !tok.startsWith('-')) {
       flags.streamName = tok;
       sawPositional = true;

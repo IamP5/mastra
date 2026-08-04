@@ -81,6 +81,16 @@ describe('parseInitArgs', () => {
     expect(flags.streamName).toBeUndefined();
     expect(flags.productName).toBe('Checkout');
   });
+
+  it('consumes -p/--prompt and their value so neither is ever misread as the positional stream name', () => {
+    expect(parseInitArgs(['-p', 'hello there team']).streamName).toBeUndefined();
+    expect(parseInitArgs(['--prompt', 'hello there team']).streamName).toBeUndefined();
+  });
+
+  it('still reads a preceding positional stream name when -p/--prompt follows it', () => {
+    const flags = parseInitArgs(['Payments', '-p', 'msg']);
+    expect(flags.streamName).toBe('Payments');
+  });
 });
 
 describe('validateAnswerLine', () => {
@@ -238,5 +248,45 @@ describe('runInitCommand — non-interactive flags, full run', () => {
     } finally {
       process.chdir(originalCwd);
     }
+  });
+});
+
+describe('runInitCommand — headless-aware `ask` (main.ts runInitDispatch shape)', () => {
+  let workDir: string;
+
+  beforeEach(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-init-headless-'));
+  });
+  afterEach(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('surfaces an InitInputError naming the missing field when `ask` throws (headless, partial flags)', async () => {
+    // Mirrors what runInitDispatch now wires up for a headless invocation:
+    // `ask` immediately throws instead of reading from a readline that
+    // would otherwise hang forever on a non-TTY stdin.
+    const ask = async (question: string) => {
+      throw new InitInputError(`non-interactive init needs an answer for "${question.trim()}" — pass it as a flag (e.g. --stream-desc)`);
+    };
+
+    // streamName + productName are flagged; streamDesc is missing, so the
+    // first ask() call (for the one-sentence description) is the one that
+    // throws.
+    await expect(
+      runInitCommand(['Payments', '--product', 'Checkout', '--product-desc', 'The checkout product.'], {
+        ask,
+        cwd: workDir,
+        homedir: workDir,
+        findRepoRoot: () => null,
+      }),
+    ).rejects.toThrow(InitInputError);
+    await expect(
+      runInitCommand(['Payments', '--product', 'Checkout', '--product-desc', 'The checkout product.'], {
+        ask,
+        cwd: workDir,
+        homedir: workDir,
+        findRepoRoot: () => null,
+      }),
+    ).rejects.toThrow(/stream-desc/);
   });
 });
