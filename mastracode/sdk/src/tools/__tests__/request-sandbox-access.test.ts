@@ -1,7 +1,8 @@
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LocalFilesystem } from '@mastra/core/workspace';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { requestSandboxAccessTool } from '../request-sandbox-access.js';
 
@@ -229,6 +230,64 @@ describe('request_access', () => {
       sandboxAllowedPaths: ['/outside/project/dir'],
     });
     expect(setAllowedPaths).toHaveBeenCalledTimes(1);
+  });
+
+  describe('multi-mount readOnlyPaths (projectRoot derived from session state, not process.cwd())', () => {
+    let originalCwd: string;
+    let tmpDir: string;
+
+    beforeEach(() => {
+      originalCwd = process.cwd();
+      tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-access-cwd-')));
+      // Simulate a session whose OS process cwd is NOT the project mount
+      // (e.g. a PM session's cwd sitting at the repo root while the mount
+      // is a product bundle beneath it).
+      process.chdir(tmpDir);
+    });
+
+    afterEach(() => {
+      process.chdir(originalCwd);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it('refuses write access for a path outside the mount but inside readOnlyPaths, even though it is under the OS cwd', async () => {
+      const projectPath = path.join(tmpDir, 'products', 'a');
+      const agentControllerCtx = createAgentControllerCtx({ projectPath, readOnlyPaths: [tmpDir] });
+      const { context, suspend } = suspendPass(agentControllerCtx);
+
+      const target = path.join(tmpDir, 'products', 'b', 'secret.md');
+      const result = await (requestSandboxAccessTool as any).execute(
+        { path: target, reason: 'peek at sibling product' },
+        context,
+      );
+
+      expect(result.isError).toBe(false);
+      expect(result.content).toContain("readable but outside this session's writable mount");
+      expect(result.content).toContain('Write access cannot be granted');
+      expect(result.content).not.toContain('Access already granted:');
+
+      expect(suspend).not.toHaveBeenCalled();
+      expect(agentControllerCtx.setState).not.toHaveBeenCalled();
+    });
+
+    it('still reports plain "already granted" for a path inside the mount under the same multi-mount setup', async () => {
+      const projectPath = path.join(tmpDir, 'products', 'a');
+      const agentControllerCtx = createAgentControllerCtx({ projectPath, readOnlyPaths: [tmpDir] });
+      const { context, suspend } = suspendPass(agentControllerCtx);
+
+      const target = path.join(projectPath, 'file.md');
+      const result = await (requestSandboxAccessTool as any).execute(
+        { path: target, reason: 'read a project file' },
+        context,
+      );
+
+      expect(result.isError).toBe(false);
+      expect(result.content).toContain('Access already granted: ');
+      expect(result.content).not.toContain('read-only');
+
+      expect(suspend).not.toHaveBeenCalled();
+      expect(agentControllerCtx.setState).not.toHaveBeenCalled();
+    });
   });
 
   it('works when filesystem lacks setAllowedPaths method', async () => {

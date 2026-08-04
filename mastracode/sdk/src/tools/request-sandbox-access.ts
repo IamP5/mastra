@@ -43,13 +43,14 @@ export const requestSandboxAccessTool = createTool({
       const agentControllerCtx = context?.requestContext?.get('controller') as
         | AgentControllerRequestContext<MastraCodeState>
         | undefined;
+      const controllerState = agentControllerCtx?.getState?.();
+      const projectRoot = controllerState?.projectPath ? path.resolve(controllerState.projectPath) : process.cwd();
 
       // Resolve to absolute path (expand ~ first since Node path APIs don't handle it)
       const expanded = expandTilde(requestedPath);
-      const absolutePath = path.isAbsolute(expanded) ? expanded : path.resolve(process.cwd(), expanded);
+      const absolutePath = path.isAbsolute(expanded) ? expanded : path.resolve(projectRoot, expanded);
 
       // Check if already allowed
-      const projectRoot = process.cwd();
       const allowedPaths = getAllowedPathsFromContext(context);
       if (isPathAllowed(absolutePath, projectRoot, allowedPaths)) {
         return {
@@ -66,8 +67,7 @@ export const requestSandboxAccessTool = createTool({
       // bundles). Bail out before any suspend/state mutation so approving
       // this request can never touch sandboxAllowedPaths or the live
       // filesystem's allowed paths for a readOnlyPaths root.
-      const controllerStateForReadOnly = agentControllerCtx?.getState?.();
-      const readOnlyPaths = (controllerStateForReadOnly?.readOnlyPaths as string[] | undefined) ?? [];
+      const readOnlyPaths = (controllerState?.readOnlyPaths as string[] | undefined) ?? [];
       const resolvedReadOnlyPaths = readOnlyPaths.map((p: string) => path.resolve(p));
       const isInsideReadOnly = resolvedReadOnlyPaths.some(
         root => absolutePath === root || absolutePath.startsWith(root + path.sep),
