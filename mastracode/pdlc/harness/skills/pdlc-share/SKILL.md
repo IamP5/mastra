@@ -64,7 +64,7 @@ Do not call `kb_share` with `visibility: "public"` to try to make this happen �
 
 ## Inviting a teammate
 
-Once shared, inviting is a normal `gh` call — `guardGit` only denies mutating `git`, never `gh`:
+Once shared, inviting is a normal `gh` call — `guardGit` denies `gh repo edit|delete|archive|create`, any `--visibility` flag, and any `gh api repos/...` call that carries a visibility/private field or a mutating method other than this exact collaborators `PUT`, but it leaves this specific invite call open:
 
 ```
 gh api repos/<owner>/<repo-name>/collaborators/<their-github-username> -X PUT
