@@ -43,6 +43,7 @@ declare global {
 }
 
 export function getRuntimeConfig(): RuntimeConfig {
+  if (typeof window === 'undefined') return {};
   const config = window.__MASTRACODE_CONFIG__;
   if (!config || typeof config !== 'object') return {};
   return config;
