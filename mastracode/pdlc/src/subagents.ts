@@ -37,14 +37,53 @@ function stripFrontmatter(markdown: string): string {
   return match ? markdown.slice(match[0].length).trimStart() : markdown;
 }
 
+/**
+ * Strips every `<!-- main-session-only --> ... <!-- /main-session-only -->`
+ * block from shared skill/protocol prose before it is inlined into a
+ * subagent prompt (ticket 08). Those blocks hold claims that are only true
+ * for the main session — e.g. "denied outright by the pre-tool-use hook" —
+ * which is invisible in rendered markdown for main-agent skills that link
+ * the file relatively, but must not leak into a subagent's `instructions`
+ * string, since these subagents have no shell/hook at all
+ * (`allowedWorkspaceTools` below excludes `execute_command`).
+ *
+ * Throws on an unbalanced/unclosed marker pair so a malformed edit to the
+ * shared source fails loudly (in tests) instead of silently leaking the
+ * block back into subagent prompts.
+ */
+function stripMainSessionOnly(markdown: string): string {
+  const OPEN = '<!-- main-session-only -->';
+  const CLOSE = '<!-- /main-session-only -->';
+  let result = '';
+  let cursor = 0;
+  while (true) {
+    const openIndex = markdown.indexOf(OPEN, cursor);
+    if (openIndex === -1) {
+      // No more opens: any stray close left in the remainder is unbalanced.
+      if (markdown.indexOf(CLOSE, cursor) !== -1) {
+        throw new Error(`stripMainSessionOnly: found "${CLOSE}" with no matching "${OPEN}"`);
+      }
+      result += markdown.slice(cursor);
+      break;
+    }
+    const closeIndex = markdown.indexOf(CLOSE, openIndex + OPEN.length);
+    if (closeIndex === -1) {
+      throw new Error(`stripMainSessionOnly: found "${OPEN}" with no matching "${CLOSE}"`);
+    }
+    result += markdown.slice(cursor, openIndex);
+    cursor = closeIndex + CLOSE.length;
+  }
+  return result;
+}
+
 function readSkillBody(skillId: string, harnessDir: string): string {
   const skillPath = join(harnessDir, 'skills', skillId, 'SKILL.md');
-  return stripFrontmatter(readFileSync(skillPath, 'utf8'));
+  return stripMainSessionOnly(stripFrontmatter(readFileSync(skillPath, 'utf8')));
 }
 
 function readProtocol(harnessDir: string): string {
   const protocolPath = join(harnessDir, 'skills', 'shared', 'PROTOCOL.md');
-  return readFileSync(protocolPath, 'utf8').trim();
+  return stripMainSessionOnly(readFileSync(protocolPath, 'utf8').trim());
 }
 
 /**

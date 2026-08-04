@@ -32,6 +32,11 @@ describe('buildPdlcSubagents', () => {
     expect(instructions).toContain('The commit is the transaction');
     expect(instructions).toMatch(/always pass `?intent`?/i);
     expect(instructions).toContain('resolve:Question:');
+    // ticket 08: main-session-only claims (hook denial, read-only-git-is-fine)
+    // must never leak into a shell-less subagent's instructions.
+    expect(instructions).not.toContain('denied outright by the pre-tool-use hook');
+    expect(instructions).not.toMatch(/fine to run directly/);
+    expect(instructions).not.toMatch(/git log -p/);
   });
 
   it('pm-benchmark instructions carry the skill sentinel, the protocol sentinel, and the intent rule', () => {
@@ -40,6 +45,11 @@ describe('buildPdlcSubagents', () => {
     expect(instructions).toContain('The commit is the transaction');
     expect(instructions).toMatch(/always pass `?intent`?/i);
     expect(instructions).toContain('run:Benchmark:');
+    // ticket 08: main-session-only claims (hook denial, read-only-git-is-fine)
+    // must never leak into a shell-less subagent's instructions.
+    expect(instructions).not.toContain('denied outright by the pre-tool-use hook');
+    expect(instructions).not.toMatch(/fine to run directly/);
+    expect(instructions).not.toMatch(/git log -p/);
   });
 
   it('allowedControllerTools resolve against the real kb_status/kb_commit tool ids (not just string membership)', () => {

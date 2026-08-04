@@ -5,7 +5,7 @@ description: Run or refresh a competitor benchmark — rewrite the competitor's 
 
 # pm-benchmark
 
-Each competitor is **one living file**, `benchmarks/<competitor>.md`, re-run in place. **The git diff between runs IS the deliverable**: a re-run rewrites each lens section against current sources, and what changed since last run is exactly what the PM needs to see. History is `git log -p` — never per-run snapshot files.
+Each competitor is **one living file**, `benchmarks/<competitor>.md`, re-run in place. **The git diff between runs IS the deliverable**: a re-run rewrites each lens section against current sources, and what changed since last run is exactly what the PM needs to see. History is the commit log — never per-run snapshot files.
 
 ## The lenses
 

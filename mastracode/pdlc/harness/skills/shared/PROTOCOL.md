@@ -4,7 +4,7 @@ Every pdlc skill opens and writes the bundle the same way. The commit is the tra
 
 ## Session open
 
-The harness's own machinery — `.pdlc/hooks.json`'s `SessionStart` hook running `pdlc-sync.mjs session-init` — already does the pull-rebase, dirty-tree classification, and dirty+green auto-recover commit before the skill ever runs. There is nothing left for a skill to do with raw git: never `reset`, `stash`, or hand-run `git pull`/`git commit` — those are denied outright by the pre-tool-use hook.
+The harness's own machinery — `.pdlc/hooks.json`'s `SessionStart` hook running `pdlc-sync.mjs session-init` — already does the pull-rebase, dirty-tree classification, and dirty+green auto-recover commit before the skill ever runs. There is nothing left for a skill to do with raw git: never `reset`, `stash`, or hand-run `git pull`/`git commit` — <!-- main-session-only -->those are denied outright by the pre-tool-use hook.<!-- /main-session-only -->
 
 The skill's own step is:
 
@@ -23,7 +23,7 @@ One logical transition = one atomic commit, written in this order so crash recov
 
 ## Commit grammar
 
-The agent never authors commit messages — `kb_commit` derives the full message from the staged diff, grammar `pdlc(<scope>): <verb> <type> <id>` (scope and verb are never agent-chosen). This makes `git log --grep` the history query for every lifecycle transition; read-only git (`git log`, `git show`) is fine to run directly, only mutating git is denied.
+The agent never authors commit messages — `kb_commit` derives the full message from the staged diff, grammar `pdlc(<scope>): <verb> <type> <id>` (scope and verb are never agent-chosen). <!-- main-session-only -->This makes `git log --grep` the history query for every lifecycle transition; read-only git (`git log`, `git show`) is fine to run directly, only mutating git is denied.<!-- /main-session-only -->
 
 When two status flips are staged at once — e.g. a promote verdict that both adds a Spec and resolves a Discovery — `kb_commit` refuses and asks which one to land first. Pass `intent: "verb:type:id"` (exact format `kb_commit`'s `intent` parameter expects, e.g. `"add:Spec:pricing-page"`) to disambiguate; `intent` selects among the staged docs, it never overrides what the diff actually says. `type` must match the doc's own `type:` frontmatter value exactly, case included (`Spec`, `Discovery`, `Question`, …). Note `id` is always the file's own basename minus `.md` — for a Discovery that means the literal word "discovery" (its entry-file name), never the discovery's slug.
 
