@@ -33,7 +33,7 @@ Resolved questions are permanent — with Decisions-so-far they ARE the decision
 
 ## Question types
 
-**One HITL question per session — depth per decision is the entire point.** AFK questions fire in parallel as subagents at session open.
+**One HITL question per session — depth per decision is the entire point.** AFK questions fire in parallel as subagents at session open. This is also mechanized, not just a norm: `kb_commit` refuses a second HITL-type question resolution (`grilling`/`prototype`/`experiment`/`task` without an AFK marker) landing in the same process — "this session already resolved its deep question — start a new session to take the next one." AFK resolutions never count against the cap.
 
 | `question_type` | Mode | Resolves via |
 |---|---|---|

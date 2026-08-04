@@ -8,7 +8,17 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-import { findingsToPmLines, pmSafeError, refuseReadOnly, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
+import {
+  findHitlResolutionsInChangeSet,
+  findingsToPmLines,
+  hitlCapRefusal,
+  pmSafeError,
+  refuseReadOnly,
+  runSync,
+  scopeArg,
+  type Finding,
+  type KbToolPaths,
+} from './kb-shared.js';
 
 export const kbCommitOutputSchema = z.looseObject({
   state: z.string(),
@@ -54,6 +64,13 @@ export function translateCommit(
 
 export function buildKbCommitTool({ repoRoot, mount, readOnly }: KbToolPaths) {
   const scope = scopeArg(repoRoot, mount);
+  // Per-process session state (SKILL.md "One HITL question per session"):
+  // this closure lives for the app process's lifetime, which is the unit the
+  // skill's session-open protocol means by "session". Flips true only once a
+  // commit that actually landed an HITL question resolution succeeds — a
+  // resolution that gets refused for an unrelated reason (red gate, ready
+  // edge, etc.) was never landed, so it must not consume the cap.
+  let hitlResolvedThisSession = false;
 
   return createTool({
     id: 'kb_commit',
@@ -71,9 +88,19 @@ export function buildKbCommitTool({ repoRoot, mount, readOnly }: KbToolPaths) {
     execute: async ({ intent }) => {
       if (readOnly) return refuseReadOnly(readOnly);
       try {
+        const hitlResolutions = findHitlResolutionsInChangeSet(repoRoot);
+        if (hitlResolutions.length > 0 && hitlResolvedThisSession) {
+          // Refuse before ever delegating to cmdCommit — the tree/HEAD stay
+          // exactly as they are, same as the existing gates (dirty-outside-
+          // mount, ready-edge) that refuse ahead of any git mutation.
+          return hitlCapRefusal();
+        }
         const args = ['commit', '--json', '--scope', scope];
         if (intent) args.push('--intent', intent);
         const result = runSync(repoRoot, args);
+        if (result.state === 'ok' && hitlResolutions.length > 0) {
+          hitlResolvedThisSession = true;
+        }
         return translateCommit(result, repoRoot);
       } catch (err) {
         return pmSafeError(err instanceof Error ? err.message : String(err), 'save your work', repoRoot);
