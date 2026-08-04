@@ -97,4 +97,39 @@ describe('deriveSyncBadge', () => {
     expect(result.variant).toBe('grey');
     expect(result.message).toContain('Offline');
   });
+
+  it('grey: cached is null (sync never checked) reads as saved-locally, not synced', () => {
+    const result = deriveSyncBadge(payload({ cached: null, unpushed: 0 }));
+    expect(result).toEqual({
+      variant: 'grey',
+      pulse: false,
+      message: 'Saved on this computer',
+      needsAttention: false,
+    });
+  });
+
+  it('grey: cached is null with unpushed also null reads the same way', () => {
+    const result = deriveSyncBadge(payload({ cached: null, unpushed: null }));
+    expect(result).toEqual({
+      variant: 'grey',
+      pulse: false,
+      message: 'Saved on this computer',
+      needsAttention: false,
+    });
+  });
+
+  it('grey: cached is null does NOT pulse "Sharing…" even with unpushed commits queued', () => {
+    const result = deriveSyncBadge(payload({ cached: null, unpushed: 3 }));
+    expect(result.variant).toBe('grey');
+    expect(result.pulse).toBe(false);
+    expect(result.message).toBe('Saved on this computer');
+    expect(result.message).not.toBe('Sharing…');
+  });
+
+  it('red: cached is null but a live red check still wins (never-checked does not mask a live error)', () => {
+    const result = deriveSyncBadge(payload({ cached: null, check: 'red' }));
+    expect(result.variant).toBe('red');
+    expect(result.needsAttention).toBe(true);
+    expect(result.message).toBe('One document needs your attention');
+  });
 });

@@ -19,6 +19,10 @@
  *               check is red (an error the agent hasn't caught up to yet)
  *   2. amber  — `cached.state === 'auth-needed'`
  *   3. grey   — `cached.state === 'offline'` ("N changes will share automatically")
+ *   3.5 grey — cached is null: sync never checked (session-init has never run
+ *              for this clone) — deliberately checked before the pulse/green
+ *              states below, since neither auto-push nor synced-ness has ever
+ *              been verified without a `sync-status.json` to read
  *   4. green, pulsing — local commits are queued (`unpushed > 0`) ("Sharing…")
  *   5. grey   — `cached.state === 'local-only'` (no remote configured yet)
  *   6. green  — otherwise, up to date
@@ -68,6 +72,10 @@ export function deriveSyncBadge(payload: KbSyncStatus | null | undefined): SyncB
       message: `Offline — ${n} change${n === 1 ? '' : 's'} will share automatically`,
       needsAttention: false,
     };
+  }
+
+  if (cachedState == null) {
+    return { variant: 'grey', pulse: false, message: 'Saved on this computer', needsAttention: false };
   }
 
   if (unpushedCount(payload) > 0) {
