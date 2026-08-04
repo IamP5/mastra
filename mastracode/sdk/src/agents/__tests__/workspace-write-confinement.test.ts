@@ -217,6 +217,57 @@ describe('getDynamicWorkspace readOnly (skew read-only)', () => {
     expect(secondWorkspace).toBe(firstWorkspace);
     await expect(secondWorkspace.filesystem!.writeFile('own2.md', 'nope')).rejects.toThrow(WorkspaceReadOnlyError);
   });
+
+  it('root-mount: readOnly excludes execute_command from the toolset', async () => {
+    const requestContext = buildRequestContext({
+      projectPath: repoDir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: true,
+    });
+
+    const workspace = await getDynamicWorkspace({ requestContext });
+    const tools = await createWorkspaceTools(workspace, { requestContext, workspace });
+
+    expect(tools[MC_TOOLS.EXECUTE_COMMAND]).toBeUndefined();
+  });
+
+  it('updates readOnly on workspace reuse: execute_command disappears once the reused workspace goes read-only', async () => {
+    const reg = createWorkspaceRegistry();
+    const resolve = async (state: Record<string, unknown>) => {
+      const ws = await getDynamicWorkspace({ requestContext: buildRequestContext(state), mastra: reg as any });
+      reg.register(ws as { id: string });
+      return ws;
+    };
+
+    const firstWorkspace = await resolve({
+      projectPath: repoDir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: false,
+    });
+    const firstTools = await createWorkspaceTools(firstWorkspace, {
+      requestContext: buildRequestContext({}),
+      workspace: firstWorkspace,
+    });
+    expect(firstTools[MC_TOOLS.EXECUTE_COMMAND]).toBeDefined();
+
+    const secondWorkspace = await resolve({
+      projectPath: repoDir,
+      sandboxAllowedPaths: [],
+      readOnlyPaths: [],
+      readOnly: true,
+    });
+
+    // Reuse branch: same workspace instance, but setReadOnly(true) + setToolsConfig
+    // must have run so the toolset built off the reused instance excludes shell.
+    expect(secondWorkspace).toBe(firstWorkspace);
+    const secondTools = await createWorkspaceTools(secondWorkspace, {
+      requestContext: buildRequestContext({}),
+      workspace: secondWorkspace,
+    });
+    expect(secondTools[MC_TOOLS.EXECUTE_COMMAND]).toBeUndefined();
+  });
 });
 
 describe('write_file tool refuses writes outside the mount', () => {
