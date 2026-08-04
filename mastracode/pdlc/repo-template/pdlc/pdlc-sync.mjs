@@ -950,6 +950,18 @@ export function cmdRemote(root, { set, cadence } = {}) {
     return { ok: true, remote: syncCfg.remote, branch: syncCfg.branch };
   }
 
+  // Findings 1+4: the mutation point itself, not just the shell chokepoint
+  // that guards raw CLI invocations of this subcommand, must require an
+  // explicit handshake — only runShare's own `deps.exec` calls (src/share.ts)
+  // set PDLC_SHARE_FLOW=1 in the child env. This is what actually stops an
+  // agent that prefixes the env var onto its own shell command: doing so
+  // still writes "pdlc-sync.mjs remote" into the command string guardGit
+  // inspects, so guardGit's (now quote-normalized) deny regex catches it
+  // before this check would ever run.
+  if (process.env.PDLC_SHARE_FLOW !== '1') {
+    return { ok: false, state: 'refused', reason: 'remote is flipped only by the share flow — use kb_share' };
+  }
+
   if (!REMOTE_NAME_RE.test(set)) {
     return { ok: false, state: 'refused', reason: `remote must be a plain name like "origin", got "${set}"` };
   }
@@ -1148,13 +1160,82 @@ const DENIED_GIT_RE = new RegExp(
 // prompt on the PM's behalf — the PM must type the command themselves.
 const DENIED_PDLC_SYNC_RE = /pdlc-sync\.mjs\s+(recover|session-init|approve-ready|remote|share-public)\b/;
 
+// Findings 1+4: `"` / `'` / `\` are the only characters a shell strips
+// before the OS ever sees the argv this hook is meant to police — a shell
+// transparently unquotes `git "push"` or `pdlc-sync.mjs "remote"` into the
+// exact same argv as the unquoted form, but the regexes above test the raw,
+// still-quoted command STRING and so never match. Stripping those three
+// characters before testing can only ever WIDEN a match (it can never turn
+// a legitimately-allowed command into a denied one, since none of the
+// allowed command shapes rely on a literal `"`/`'`/`\` to stay safe) —
+// so this normalization is applied ahead of every deny-regex test below,
+// closing the quoting bypass for both DENIED_GIT_RE and DENIED_PDLC_SYNC_RE.
+function normalizeForGuard(command) {
+  return command.replace(/["'\\]/g, '');
+}
+
+// Findings 0+5: guardGit is exactly the mechanism this ticket's own fix
+// already used to protect the share/consent invariant (denying the raw
+// `pdlc-sync.mjs remote`/`share-public` CLI forms above) — the visibility
+// flip is this same ticket's consent moment, and `gh` was left completely
+// unguarded, letting an agent flip a repo public (or create one public)
+// directly, bypassing both `runShare`'s refusal and `cmdSharePublic`'s
+// TTY/typed-confirmation gate. This extends the same chokepoint to `gh`:
+//   - `gh repo edit|delete|archive|create` are always denied. `create`
+//     must flow through runShare's private-by-default path, not a raw
+//     agent-issued `gh repo create`.
+//   - any `gh` command carrying `--visibility` is denied, whatever
+//     subcommand it's attached to.
+//   - `gh api` calls targeting a `repos/` path are denied when they either
+//     carry a `visibility=`/`private=` field, or use a mutating
+//     `-X`/`--method` OTHER than the one legitimate exception:
+//     `-X PUT` against a `.../collaborators/...` path, exactly what
+//     harness/skills/pdlc-share/SKILL.md's teammate-invite step instructs.
+//     Read-only calls (`gh repo view`, `gh auth status`, a plain `gh api`
+//     GET) stay open.
+// Blocked commands are pointed at the human-only `share-public` path — the
+// only mechanism that can legitimately flip visibility.
+//
+// Acknowledged residual (do NOT read this regex as a complete
+// confinement): raw `curl`/`wget`/any other HTTP client hitting
+// `api.github.com` directly, carrying whatever ambient `gh`/`GITHUB_TOKEN`
+// credential is present in the environment, is not something a shell-command
+// regex can block — an agent with unrestricted shell access and a live
+// token can always reach the API by some other tool. The actual boundary
+// here is the token not being ambiently exposed to begin with; this guard
+// only closes the specific, convenient, `gh`-CLI-shaped path.
+const DENIED_GH_LIFECYCLE_RE = /\bgh\s+repo\s+(edit|delete|archive|create)\b/;
+const DENIED_GH_VISIBILITY_FLAG_RE = /\bgh\b[^\n]*--visibility\b/;
+const GH_API_REPOS_RE = /\bgh\s+api\b.*\brepos\//;
+const GH_API_VISIBILITY_FIELD_RE = /\b(?:visibility|private)=/;
+const GH_API_METHOD_RE = /(?:-X|--method)\s+(\S+)/;
+const GH_API_COLLABORATORS_PUT_RE = /\bcollaborators\/[^\s]+/;
+
+function isDeniedGhApi(command) {
+  if (!GH_API_REPOS_RE.test(command)) return false;
+  if (GH_API_VISIBILITY_FIELD_RE.test(command)) return true;
+  const methodMatch = command.match(GH_API_METHOD_RE);
+  if (!methodMatch) return false; // gh api defaults to a read-only GET
+  const method = methodMatch[1].toUpperCase();
+  if (method === 'PUT' && GH_API_COLLABORATORS_PUT_RE.test(command)) return false; // the one legitimate exception
+  return true;
+}
+
+function isDeniedGh(command) {
+  return DENIED_GH_LIFECYCLE_RE.test(command) || DENIED_GH_VISIBILITY_FLAG_RE.test(command) || isDeniedGhApi(command);
+}
+
 export function guardGit(stdinPayload) {
-  const command = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';
+  const rawCommand = typeof stdinPayload?.tool_input?.command === 'string' ? stdinPayload.tool_input.command : '';
+  const command = normalizeForGuard(rawCommand);
   if (DENIED_GIT_RE.test(command)) {
     return { decision: 'block', reason: 'Raw mutating git is disabled here — use kb_commit to save your work' };
   }
   if (DENIED_PDLC_SYNC_RE.test(command)) {
     return { decision: 'block', reason: 'pdlc-sync.mjs recover/session-init/approve-ready are human-only — use kb_commit to save your work' };
+  }
+  if (isDeniedGh(command)) {
+    return { decision: 'block', reason: 'gh repo visibility/lifecycle changes are human-only — the PM runs the share-public path themselves' };
   }
   return {};
 }

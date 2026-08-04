@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cmdApproveReady, cmdCommit, cmdSharePublic, cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
+import { cmdApproveReady, cmdCommit, cmdRemote, cmdSharePublic, cmdTracker, guardGit, stopGuard } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, setSyncYamlRemote, writeFile, type SyncRepo } from './fixtures/sync-repo';
 
 let repo: SyncRepo | undefined;
@@ -95,6 +95,23 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     expect(result.reason).toMatch(/kb_commit/);
   });
 
+  // Findings 1+4: quoting the subcommand token defeats the deny regexes'
+  // `\s+` adjacency requirement even though a real shell strips the quotes
+  // transparently before exec, producing an argv identical to the
+  // unquoted, already-blocked form. guardGit must normalize (strip
+  // `"`/`'`/`\`) before testing, so these quoted forms are caught too.
+  const quotedBypassCommands = [
+    'node ".pdlc/pdlc-sync.mjs" remote --set origin',
+    'node .pdlc/pdlc-sync.mjs "remote" --set origin',
+    "node .pdlc/pdlc-sync.mjs 'remote' --set origin",
+    'git "push" origin main',
+  ];
+
+  it.each(quotedBypassCommands)('denies the quoted bypass form: %s', (command) => {
+    const result = guardGit({ tool_input: { command } });
+    expect(result.decision).toBe('block');
+  });
+
   const allowedCommands = [
     'git log --oneline',
     'git diff HEAD~1',
@@ -118,6 +135,79 @@ describe('pdlc-sync: guardGit — PreToolUse denial of raw mutating git', () => 
     expect(() => guardGit({})).not.toThrow();
     expect(() => guardGit({ tool_input: {} })).not.toThrow();
     expect(guardGit({}).decision).toBeUndefined();
+  });
+});
+
+describe('pdlc-sync: guardGit — denies raw gh lifecycle/visibility changes (findings 0+5)', () => {
+  const deniedGhCommands = [
+    'gh repo edit acme/payments --visibility public --accept-visibility-change-consequences',
+    'gh repo create x --public --source=. --remote=origin --push',
+    'gh repo delete acme/payments --yes',
+    'gh repo archive acme/payments',
+    'gh api repos/acme/payments -X PATCH -F visibility=public',
+    'gh api repos/acme/payments -X PATCH -F private=false',
+    'gh api repos/acme/payments -X DELETE',
+    // Quoted-form bypass of the same gh guard.
+    'gh repo "edit" acme/payments --visibility public --accept-visibility-change-consequences',
+  ];
+
+  it.each(deniedGhCommands)('denies: %s', (command) => {
+    const result = guardGit({ tool_input: { command } });
+    expect(result.decision).toBe('block');
+    expect(result.reason).toMatch(/share-public/);
+  });
+
+  const allowedGhCommands = [
+    // The one legitimate gh api mutation this guard must keep open — the
+    // teammate-invite step harness/skills/pdlc-share/SKILL.md instructs.
+    'gh api repos/acme/payments/collaborators/someone -X PUT',
+    'gh repo view acme/payments --json visibility,viewerPermission',
+    'gh auth status',
+  ];
+
+  it.each(allowedGhCommands)('allows: %s', (command) => {
+    const result = guardGit({ tool_input: { command } });
+    expect(result.decision).toBeUndefined();
+  });
+});
+
+describe('pdlc-sync: cmdRemote — --set requires the share-flow handshake (findings 1+4)', () => {
+  const originalEnv = process.env.PDLC_SHARE_FLOW;
+
+  afterEach(() => {
+    if (originalEnv === undefined) delete process.env.PDLC_SHARE_FLOW;
+    else process.env.PDLC_SHARE_FLOW = originalEnv;
+  });
+
+  it('read-only (no --set) stays open without the handshake', () => {
+    repo = makeSyncRepo();
+    delete process.env.PDLC_SHARE_FLOW;
+    const result = cmdRemote(repo.repoRoot, {});
+    expect(result.ok).toBe(true);
+  });
+
+  it('refuses --set without PDLC_SHARE_FLOW=1, leaving sync.yaml untouched', () => {
+    repo = makeSyncRepo();
+    delete process.env.PDLC_SHARE_FLOW;
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+
+    const result = cmdRemote(repo.repoRoot, { set: 'origin' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('refused');
+    expect(result.reason).toMatch(/share flow/);
+
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo.repoRoot, encoding: 'utf8' }).trim();
+    expect(after).toBe(before);
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: none$/m);
+  });
+
+  it('succeeds with --set when PDLC_SHARE_FLOW=1', () => {
+    repo = makeSyncRepo();
+    process.env.PDLC_SHARE_FLOW = '1';
+
+    const result = cmdRemote(repo.repoRoot, { set: 'origin' });
+    expect(result.ok).toBe(true);
+    expect(readFile(repo.repoRoot, '.pdlc/sync.yaml')).toMatch(/^remote: origin$/m);
   });
 });
 

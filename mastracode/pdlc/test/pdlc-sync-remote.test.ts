@@ -4,7 +4,7 @@
 // must deny the raw CLI form so the agent can never flip it without going
 // through kb_share.
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cmdRemote, guardGit } from '../repo-template/pdlc/pdlc-sync.mjs';
 import { cleanupSyncRepo, gitLogSubjects, makeSyncRepo, readFile, type SyncRepo } from './fixtures/sync-repo';
 
@@ -16,6 +16,19 @@ afterEach(() => {
 });
 
 describe('pdlc-sync: cmdRemote — self-committing get/set for sync.yaml\'s "remote"/"push" keys', () => {
+  // Findings 1+4: `--set` now requires the PDLC_SHARE_FLOW=1 handshake
+  // runShare's own deps.exec sets — a dedicated describe block below covers
+  // the handshake itself; every test in this block exercises the mutation
+  // mechanics with the handshake already present.
+  const originalEnv = process.env.PDLC_SHARE_FLOW;
+  beforeEach(() => {
+    process.env.PDLC_SHARE_FLOW = '1';
+  });
+  afterEach(() => {
+    if (originalEnv === undefined) delete process.env.PDLC_SHARE_FLOW;
+    else process.env.PDLC_SHARE_FLOW = originalEnv;
+  });
+
   it('get defaults to "none" on a freshly-bootstrapped repo', () => {
     repo = makeSyncRepo();
     expect(cmdRemote(repo.repoRoot, {})).toEqual({ ok: true, remote: 'none', branch: 'main' });
