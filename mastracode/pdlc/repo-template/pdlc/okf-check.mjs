@@ -982,6 +982,24 @@ const ACTIVE_SOLUTION_STATUSES = new Set(['candidate', 'testing', 'promoted']);
 const DECOMPOSABLE_SOLUTION_STATUSES = new Set(['candidate', 'testing']);
 
 /**
+ * A Coverage-section line waives a category only when the category token
+ * appears at the start of a line (optionally after a Markdown list bullet),
+ * immediately followed by a colon — e.g. "ethical: accepted residual, no PII
+ * involved." or "- ethical: accepted residual". A category name appearing
+ * anywhere else in prose (mid-sentence, without a colon, or not at line
+ * start) does not count as a waiver. Matching is case-insensitive on the
+ * category token only; the section text itself is not lowercased.
+ *
+ * @param {string} sectionText raw (not lowercased) "## Coverage" section body
+ * @param {string} category the assumption category to test for a waiver
+ */
+function coverageWaivesCategory(sectionText, category) {
+  const escaped = category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const waiverLineRe = new RegExp(`^\\s*(?:[-*+]\\s+)?${escaped}\\s*:`, 'i');
+  return sectionText.split('\n').some((line) => waiverLineRe.test(line));
+}
+
+/**
  * Pure phase derivation over a discovery's children (issue 05 §4). First
  * match wins, top to bottom. Derived only for status charting|active|parked;
  * resolved|abandoned discoveries have no phase.
@@ -1022,9 +1040,9 @@ export function derivePhase(discoveryDoc, { opportunityDoc, questions, solutions
   // 4. decomposing
   const decomposableSolutions = solutions.filter((s) => DECOMPOSABLE_SOLUTION_STATUSES.has(s.frontmatter?.status));
   const hasDecomposingGap = decomposableSolutions.some((sol) => {
-    const coverage = (extractSection(sol.body ?? '', '## Coverage') || '').toLowerCase();
+    const coverage = extractSection(sol.body ?? '', '## Coverage') || '';
     return ASSUMPTION_CATEGORIES.some((category) => {
-      if (coverage.includes(category)) return false; // waived
+      if (coverageWaivesCategory(coverage, category)) return false; // waived
       const covered = assumptions.some((a) => {
         if (a.frontmatter?.category !== category) return false;
         if (isEmptyValue(a.frontmatter?.solution)) return false;

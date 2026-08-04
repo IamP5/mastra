@@ -155,6 +155,43 @@ describe('derivePhase — decomposing', () => {
     expect(derivePhase(discovery('active'), ctx)).not.toBe('decomposing');
   });
 
+  it('does not treat a mere mention of the category as a waiver (no colon, not a waiver line)', () => {
+    const ctx = clearedCtx();
+    ctx.assumptions = ctx.assumptions.filter((a: any) => a.frontmatter.category !== 'ethical');
+    ctx.solutions = [
+      solution(
+        'discoveries/d/solutions/01-a.md',
+        'testing',
+        '## Coverage\n\nEthical review still pending; will assess bias risk before shipping.\n',
+      ),
+      solution('discoveries/d/solutions/02-b.md', 'promoted'),
+      solution('discoveries/d/solutions/03-c.md', 'promoted'),
+    ];
+    expect(derivePhase(discovery('active'), ctx)).toBe('decomposing');
+  });
+
+  it('does not treat a mid-line mention before a colon as a waiver (category not at line start)', () => {
+    const ctx = clearedCtx();
+    ctx.assumptions = ctx.assumptions.filter((a: any) => a.frontmatter.category !== 'ethical');
+    ctx.solutions = [
+      solution('discoveries/d/solutions/01-a.md', 'testing', '## Coverage\n\nnote on ethical: see below\n'),
+      solution('discoveries/d/solutions/02-b.md', 'promoted'),
+      solution('discoveries/d/solutions/03-c.md', 'promoted'),
+    ];
+    expect(derivePhase(discovery('active'), ctx)).toBe('decomposing');
+  });
+
+  it('still waives on a bulleted waiver line', () => {
+    const ctx = clearedCtx();
+    ctx.assumptions = ctx.assumptions.filter((a: any) => a.frontmatter.category !== 'ethical');
+    ctx.solutions = [
+      solution('discoveries/d/solutions/01-a.md', 'testing', '## Coverage\n\n- ethical: accepted residual\n'),
+      solution('discoveries/d/solutions/02-b.md', 'promoted'),
+      solution('discoveries/d/solutions/03-c.md', 'promoted'),
+    ];
+    expect(derivePhase(discovery('active'), ctx)).not.toBe('decomposing');
+  });
+
   it('ignores killed solutions for the gap check', () => {
     const ctx = clearedCtx();
     // The killed solution has no Coverage waiver and no linked assumptions
