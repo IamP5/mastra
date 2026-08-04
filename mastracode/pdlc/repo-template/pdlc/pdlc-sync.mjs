@@ -26,11 +26,19 @@
 //   node .pdlc/pdlc-sync.mjs stop-guard         (reads HookStdinStop JSON from stdin)
 //   node .pdlc/pdlc-sync.mjs guard-git          (reads HookStdinToolEvent JSON from stdin)
 //
-// Every subcommand always exits 0 and reports success/failure via a typed
-// JSON object on stdout (never a thrown process exit) — callers (the
-// kb_status/kb_commit tools) parse stdout as JSON unconditionally. The two
-// hook subcommands (stop-guard, guard-git) additionally follow the SDK's
-// HookStdout protocol: `{"decision":"block","reason":"..."}` on stdout.
+// Every subcommand reports success/failure via a typed JSON object on
+// stdout (never a thrown process exit) — callers (the kb_status/kb_commit
+// tools) parse stdout as JSON unconditionally. The two hook subcommands
+// (stop-guard, guard-git) additionally follow the SDK's HookStdout
+// protocol on the EXIT CODE, not just stdout shape: the SDK's hook
+// executor (sdk/src/hooks/executor.ts) only treats a hook as blocking when
+// its process exits with code 2 — it ignores stdout content for that
+// decision. So stop-guard/guard-git print `{"decision":"block","reason":
+// "..."}` on stdout AND set `process.exitCode = 2` whenever
+// `result.decision === 'block'`; they exit 0 (leaving process.exitCode
+// untouched) for `allow`/`{}` so the executor's additionalContext/warning
+// path still works. Every other subcommand always exits 0 regardless of
+// its `ok` field.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1238,12 +1246,14 @@ async function main() {
         const stdin = readStdinSync();
         const result = stopGuard(root, stdin);
         console.log(JSON.stringify(result));
+        if (result.decision === 'block') process.exitCode = 2;
         return;
       }
       case 'guard-git': {
         const stdin = readStdinSync();
         const result = guardGit(stdin);
         console.log(JSON.stringify(result));
+        if (result.decision === 'block') process.exitCode = 2;
         return;
       }
       default: {
@@ -1252,7 +1262,20 @@ async function main() {
       }
     }
   } catch (err) {
-    console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+    const message = err instanceof Error ? err.message : String(err);
+    // Guards must fail CLOSED: if guard-git/stop-guard blow up internally
+    // (a bug, an unreadable stdin payload, whatever), a fail-open `{ok:
+    // false}` with exit 0 would let the very shell command the guard was
+    // meant to block sail straight through. Every other subcommand keeps
+    // failing open (exit 0, `{ok:false}`) — those are read by kb_status/
+    // kb_commit, which handle `ok:false` themselves and have no exit-code
+    // contract to honor.
+    if (sub === 'stop-guard' || sub === 'guard-git') {
+      console.log(JSON.stringify({ decision: 'block', reason: `pdlc-sync.mjs ${sub} failed internally: ${message}` }));
+      process.exitCode = 2;
+      return;
+    }
+    console.log(JSON.stringify({ ok: false, error: message }));
   }
 }
 
