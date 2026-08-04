@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-export const CHECKER_VERSION = '0.3.0';
+export const CHECKER_VERSION = '0.3.1';
 
 // ---------------------------------------------------------------------------
 // YAML subset parser
@@ -361,7 +361,7 @@ function creatingCommitOf(root, absPath) {
     const relPath = toPosix(path.relative(root, absPath));
     const out = execFileSync(
       'git',
-      ['log', '--follow', '--diff-filter=A', '--name-status', '--format=%x01%H', '--', relPath],
+      ['-c', 'core.quotePath=false', 'log', '--follow', '--diff-filter=A', '--name-status', '--format=%x01%H', '--', relPath],
       { cwd: root, stdio: 'pipe' },
     ).toString();
     const blocks = out.split('\x01').filter((b) => b.trim() !== '');
@@ -381,7 +381,7 @@ function creatingCommitOf(root, absPath) {
 function renameMapFromDiff(root, diffArgs) {
   const map = new Map();
   try {
-    const out = execFileSync('git', ['diff', ...diffArgs, '-M', '--name-status'], {
+    const out = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', ...diffArgs, '-M', '--name-status'], {
       cwd: root,
       stdio: 'pipe',
     }).toString();

@@ -468,6 +468,95 @@ describe('okf-check: L2 opportunity-link immutability (Discovery.opportunity)', 
     const findings = runCheck(tmpDir, undefined);
     expect(findings.some((f: any) => /opportunity link is a discovery's identity/.test(f.msg))).toBe(false);
   });
+
+  // Regression for the quotePath blindness: with core.quotePath left at its
+  // git default (true), `--name-status` (no `-z`) octal-escapes any
+  // non-ASCII path — e.g. "café-idea" becomes "caf\303\251-idea" in the
+  // status line — which made creatingCommitOf/renameMapFromDiff hand
+  // frontmatterAtCommit a garbled path, `git show` 404, and checkL2
+  // short-circuit silently. These mirror the ASCII re-point case above and
+  // the rename-bypass cases below with a non-ASCII discovery directory.
+  function addCafeDiscovery(dir: string) {
+    const dsDir = path.join(dir, 'products/checkout/discoveries/café-idea');
+    fs.mkdirSync(dsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dsDir, 'discovery.md'),
+      [
+        '---',
+        'type: Discovery',
+        'title: "Café idea"',
+        'description: "Non-ASCII discovery dir name"',
+        'status: charting',
+        'opportunity: ../../opportunities/competitor-blindness.md',
+        '---',
+        '',
+        '## Destination',
+        '',
+        '## Notes',
+        '',
+        '## Decisions so far',
+        '',
+        '## Not yet specified',
+        '',
+        '## Out of scope',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'products/checkout/discoveries/index.md'),
+      fs.readFileSync(path.join(dir, 'products/checkout/discoveries/index.md'), 'utf8') +
+        '* [Café idea](./café-idea/discovery.md) - new\n',
+    );
+  }
+
+  it('errors on a plain re-point (no rename) for a non-ASCII discovery directory name', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      addCafeDiscovery(dir);
+      execFileSync('git', ['add', '-A'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'add café-idea discovery'], { cwd: dir });
+      const p = path.join(dir, 'products/checkout/discoveries/café-idea/discovery.md');
+      fs.writeFileSync(
+        p,
+        fs.readFileSync(p, 'utf8').replace('opportunity: ../../opportunities/competitor-blindness.md', 'opportunity: ../../opportunities/root-opp.md'),
+      );
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => f.layer === 2 && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+  });
+
+  it('errors when a git-mv rename + re-point lands for a non-ASCII discovery directory name (rename-bypass regression)', () => {
+    corrupt((dir) => {
+      initGit(dir);
+      addCafeDiscovery(dir);
+      execFileSync('git', ['add', '-A'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'add café-idea discovery'], { cwd: dir });
+
+      execFileSync(
+        'git',
+        ['mv', 'products/checkout/discoveries/café-idea', 'products/checkout/discoveries/café-idea-renamed'],
+        { cwd: dir },
+      );
+      const newDiscoveryMd = path.join(dir, 'products/checkout/discoveries/café-idea-renamed/discovery.md');
+      fs.writeFileSync(
+        newDiscoveryMd,
+        fs
+          .readFileSync(newDiscoveryMd, 'utf8')
+          .replace('opportunity: ../../opportunities/competitor-blindness.md', 'opportunity: ../../../../opportunities/root-opp.md'),
+      );
+      const discoveriesIndex = path.join(dir, 'products/checkout/discoveries/index.md');
+      fs.writeFileSync(
+        discoveriesIndex,
+        fs.readFileSync(discoveriesIndex, 'utf8').replace('./café-idea/discovery.md', './café-idea-renamed/discovery.md'),
+      );
+      execFileSync('git', ['add', '-A'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'rename café-idea and re-point opportunity'], { cwd: dir });
+    });
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors.some((f: any) => f.layer === 2 && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+  });
 });
 
 describe('okf-check: L3 index, link, and containment integrity', () => {

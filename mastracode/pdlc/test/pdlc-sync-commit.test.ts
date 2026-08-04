@@ -343,6 +343,63 @@ describe('pdlc-sync: cmdCommit — stage only mount, gate, grammar, author/commi
     expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
     expect(headSha(repo.repoRoot)).toBe(before);
   });
+
+  // cmdCommit-level counterpart to okf-check.test.ts's non-ASCII quotePath
+  // regression: a plain re-point (no rename at all) on a discovery whose
+  // directory name contains a non-ASCII character must still refuse and
+  // leave HEAD untouched, exactly like the ASCII case above.
+  it('the gate refuses a re-pointed Discovery.opportunity for a non-ASCII discovery directory name, and HEAD is unchanged', async () => {
+    repo = makeSyncRepo();
+    const discoveryDir = 'products/checkout/discoveries/café-idea';
+    const discoveryMd = `${discoveryDir}/discovery.md`;
+    writeFile(
+      repo.repoRoot,
+      discoveryMd,
+      [
+        '---',
+        'type: Discovery',
+        'title: "Café idea"',
+        'description: "Non-ASCII discovery dir name"',
+        'status: charting',
+        'opportunity: ../../opportunities/competitor-blindness.md',
+        '---',
+        '',
+        '## Destination',
+        '',
+        '## Notes',
+        '',
+        '## Decisions so far',
+        '',
+        '## Not yet specified',
+        '',
+        '## Out of scope',
+        '',
+      ].join('\n'),
+    );
+    writeFile(
+      repo.repoRoot,
+      'products/checkout/discoveries/index.md',
+      readFile(repo.repoRoot, 'products/checkout/discoveries/index.md') + '* [Café idea](./café-idea/discovery.md) - new\n',
+    );
+    const seed = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(seed.ok).toBe(true);
+
+    const before = headSha(repo.repoRoot);
+    writeFile(
+      repo.repoRoot,
+      discoveryMd,
+      readFile(repo.repoRoot, discoveryMd).replace(
+        'opportunity: ../../opportunities/competitor-blindness.md',
+        'opportunity: ../../opportunities/root-opp.md',
+      ),
+    );
+
+    const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('needs-you');
+    expect(result.findings.some((f: any) => f.severity === 'error' && /opportunity link is a discovery's identity/.test(f.msg))).toBe(true);
+    expect(headSha(repo.repoRoot)).toBe(before);
+  });
 });
 
 describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is human-only)', () => {
