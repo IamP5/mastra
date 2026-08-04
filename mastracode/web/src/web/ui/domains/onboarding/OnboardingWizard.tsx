@@ -17,6 +17,39 @@ import { getRuntimeConfig } from '../../runtime-config';
 type Step = 'anthropic' | 'github' | 'ready';
 
 /**
+ * Kickoff message for the pdlc-init conversation, prefilled into the
+ * composer once the wizard hands off (ticket 18 §C review finding: the
+ * wizard's own "hands off to the pdlc-init conversation" promise was never
+ * wired). Mirrors `buildInitGreeting()` in `mastracode/pdlc/src/init.ts`
+ * verbatim — that module lives in a package `mastracode/web` does not depend
+ * on, so the copy is duplicated here rather than imported. Keep these two in
+ * sync by hand if either changes.
+ */
+export function buildOnboardingInitDraft(): string {
+  return [
+    'This value stream was just created — there is nothing in it yet besides the first product.',
+    '',
+    "Run the pdlc-init skill now: grill me briefly on the charter (what this stream is, who it's for, and what metric says it's winning), then ask about the product's vision. After that, offer to build a first competitor benchmark and offer a first discovery — I can skip either.",
+  ].join('\n');
+}
+
+/**
+ * Handoff channel for the pdlc-init draft: `sessionStorage`, not router
+ * location state. `finish()` below flips onboarding to "done" via two
+ * independent, differently-timed triggers — the local `completed` flag
+ * AND `useOnboardingStatus`'s query invalidation/refetch (see
+ * `OnboardingGate` in router.tsx) — either of which can flip
+ * `OnboardingGate` from the wizard to `<Outlet />` first, and the index
+ * route's own `RedirectToDraftThread` (`<Navigate to="/new" replace />`)
+ * can end up mounting and firing before this component's own explicit
+ * navigate does. Router `state` passed on a navigate that loses that race
+ * is silently dropped by the redirect's own state-less navigate.
+ * `sessionStorage` sidesteps the race entirely: whichever path lands the
+ * user on `/new`, `NewPage` reads (and clears) the same key once mounted.
+ */
+export const PDLC_INIT_DRAFT_STORAGE_KEY = 'pdlc-onboarding-init-draft';
+
+/**
  * Three-screen onboarding wizard (ticket 18 §C, revised — see the ticket's
  * "Deviations" section): Claude OAuth first (with an API-key fallback),
  * GitHub device-flow (skippable), then a ready screen that hands off to
@@ -211,10 +244,18 @@ function ReadyScreen({ onDone }: { onDone: () => void }) {
 
   const finish = async () => {
     await completeMutation.mutateAsync();
+    // Hand off to the pdlc-init conversation: land on the draft composer
+    // prefilled with the kickoff message, NOT auto-sent — the PM presses
+    // send, preserving the human-in-the-loop posture (spec invariant: agents
+    // recommend/prompt, never act unattended). See `PDLC_INIT_DRAFT_STORAGE_KEY`'s
+    // docstring for why this goes through `sessionStorage`, not a `navigate`
+    // call's `state` option.
+    sessionStorage.setItem(PDLC_INIT_DRAFT_STORAGE_KEY, buildOnboardingInitDraft());
     // Proceed client-side — the injected runtime config is per-process and
     // never flips mid-boot, so `onDone` (not a reload) is what actually
     // unblocks the app for the rest of this session (see ticket 18 §C risk
-    // note: reloading here would loop forever).
+    // note: reloading here would loop forever). The index route's own
+    // `RedirectToDraftThread` then lands the user on `/new`.
     onDone();
   };
 

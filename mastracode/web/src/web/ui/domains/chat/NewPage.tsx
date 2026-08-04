@@ -1,5 +1,6 @@
 import { LogoWithoutText } from '@mastra/playground-ui/components/Logo';
 import { Notice } from '@mastra/playground-ui/components/Notice';
+import { useState } from 'react';
 import { useLocation } from 'react-router';
 
 import { useOverlays } from '../../lib/overlays';
@@ -7,6 +8,7 @@ import { getAppName } from '../../runtime-config';
 import { Sidebar } from '../../Sidebar';
 import { ChatLayout, FolderIcon } from '../../ui';
 import { PdlcSidebarSections } from '../kb';
+import { PDLC_INIT_DRAFT_STORAGE_KEY } from '../onboarding/OnboardingWizard';
 import type { Project } from '../workspaces';
 import { EmptyProjectState, useActiveProjectContext } from '../workspaces';
 import { deriveProjectPath } from '../workspaces/hooks/useWorkspaces';
@@ -14,6 +16,24 @@ import { ChatHeader } from './components/ChatHeader';
 import { ComposerPanel } from './components/ComposerPanel';
 import { TranscriptEntries } from './components/Transcript';
 import { useChatTranscript } from './context/useChatTranscript';
+
+/**
+ * Reads (and clears) the pdlc-init handoff draft written by the onboarding
+ * wizard's `ReadyScreen.finish()` — a `sessionStorage` handoff, not router
+ * location state, per `PDLC_INIT_DRAFT_STORAGE_KEY`'s docstring. Lazy
+ * `useState` initializer so this only ever fires once per mount, and the key
+ * is removed immediately so a later visit to `/new` (e.g. "New thread" in
+ * the sidebar) never resurrects a stale draft.
+ */
+function useAndClearOnboardingDraft(): string | undefined {
+  const [draft] = useState<string | undefined>(() => {
+    if (typeof sessionStorage === 'undefined') return undefined;
+    const value = sessionStorage.getItem(PDLC_INIT_DRAFT_STORAGE_KEY);
+    if (value !== null) sessionStorage.removeItem(PDLC_INIT_DRAFT_STORAGE_KEY);
+    return value ?? undefined;
+  });
+  return draft;
+}
 
 const draftStartClass = 'flex w-full max-w-xl flex-col items-stretch gap-6';
 
@@ -44,13 +64,17 @@ function NewPageContent({ activeProject }: { activeProject: Project }) {
   const location = useLocation();
   const locationState = location.state as { routeErrorNotice?: string } | null;
   const routeErrorNotice = locationState?.routeErrorNotice ?? null;
+  // pdlc onboarding handoff (ticket 18 §C review finding): the wizard's
+  // "Start chatting" hands off the pdlc-init kickoff message here —
+  // prefilled, never auto-sent.
+  const initialDraft = useAndClearOnboardingDraft();
   const noticeEntries = transcript.entries.filter(entry => entry.kind === 'notice');
   const hasNotices = Boolean(routeErrorNotice) || noticeEntries.length > 0;
 
   return (
     <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto px-4 py-10 md:px-6">
       <div className="flex w-full max-w-xl flex-col items-center gap-4">
-        <DraftStart activeProject={activeProject} />
+        <DraftStart activeProject={activeProject} initialDraft={initialDraft} />
         {hasNotices && (
           <div className="flex w-full flex-col gap-4">
             {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
@@ -62,7 +86,7 @@ function NewPageContent({ activeProject }: { activeProject: Project }) {
   );
 }
 
-function DraftStart({ activeProject }: { activeProject: Project }) {
+function DraftStart({ activeProject, initialDraft }: { activeProject: Project; initialDraft?: string }) {
   return (
     <section className={draftStartClass} aria-labelledby="draft-start-heading">
       <div className="flex flex-col items-center gap-3 text-center">
@@ -73,7 +97,7 @@ function DraftStart({ activeProject }: { activeProject: Project }) {
         <ProjectContext activeProject={activeProject} />
       </div>
 
-      {activeProject && <ComposerPanel composerVariant="textarea" />}
+      {activeProject && <ComposerPanel composerVariant="textarea" initialDraft={initialDraft} />}
     </section>
   );
 }

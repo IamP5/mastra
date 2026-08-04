@@ -41,6 +41,8 @@ const composerVariantClass: Record<ComposerVariant, string> = {
 
 type ComposerProps = {
   variant?: ComposerVariant;
+  /** Prefills the textarea on mount (e.g. the pdlc-init handoff draft from onboarding). Never auto-sent — the user still presses send. */
+  initialDraft?: string;
 };
 
 interface PendingImage {
@@ -70,7 +72,7 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-export function Composer({ variant = 'inline' }: ComposerProps) {
+export function Composer({ variant = 'inline', initialDraft }: ComposerProps) {
   const { resourceId, sessionEnabled, projectPath, baseUrl } = useChatSessionContext();
   const location = useLocation();
   const navigate = useNavigate();
@@ -93,7 +95,7 @@ export function Composer({ variant = 'inline' }: ComposerProps) {
   const steerMutation = useSteerAgentControllerMutation(hookArgs);
   const abortMutation = useAbortAgentControllerMutation(hookArgs);
 
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(initialDraft ?? '');
   const [images, setImages] = useState<PendingImage[]>([]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

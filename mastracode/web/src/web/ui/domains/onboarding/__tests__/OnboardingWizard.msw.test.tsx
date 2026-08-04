@@ -96,6 +96,7 @@ function renderAt(initialEntry: string, bakedOnboarded: boolean, liveOnboarded: 
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   delete window.__MASTRACODE_CONFIG__;
 });
 
@@ -140,6 +141,29 @@ describe('onboarding gate', () => {
 
     await waitFor(() => expect(completeCalled).toBe(true));
     await waitFor(() => expect(screen.queryByText(/welcome to pdlc-studio/i)).not.toBeInTheDocument());
+  });
+
+  it('prefills the composer with the pdlc-init kickoff message after finishing, without auto-sending', async () => {
+    useChatHandlers();
+    server.use(
+      http.post(`${TEST_BASE_URL}/web/pdlc/onboarding/complete`, () => HttpResponse.json({ ok: true })),
+    );
+
+    const user = userEvent.setup();
+    renderAt('/', false);
+
+    expect(await screen.findByText(/step 1 of 3/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /skip for now/i }));
+    expect(await screen.findByText(/step 2 of 3/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /skip for now/i }));
+    expect(await screen.findByText(/step 3 of 3/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /start chatting/i }));
+
+    const composer = await screen.findByRole('textbox', { name: /message/i });
+    await waitFor(() => expect((composer as HTMLTextAreaElement).value).toMatch(/pdlc-init skill/i));
+    // Prefilled, not sent: this is the draft-composer's OWN value — nothing
+    // was submitted to the session, the PM still has to press send.
+    expect(sessionStorage.getItem('pdlc-onboarding-init-draft')).toBeNull();
   });
 
   it('does not resurrect the wizard on a remount with a stale baked onboarded:false, once the live status reports true', async () => {
