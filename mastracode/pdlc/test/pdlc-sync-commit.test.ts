@@ -418,7 +418,8 @@ describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is hu
     const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
     expect(result.ok).toBe(false);
     expect(result.state).toBe('refused');
-    expect(result.reason).toMatch(/PM's call/);
+    expect(result.reason).toMatch(/your call/);
+    expect(result.reason).not.toMatch(/pdlc-sync\.mjs/);
     expect(headSha(repo.repoRoot)).toBe(before);
   });
 
@@ -462,7 +463,8 @@ describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is hu
     const result = await cmdCommit(repo.repoRoot, { scope: 'products/checkout' });
     expect(result.ok).toBe(false);
     expect(result.state).toBe('refused');
-    expect(result.reason).toMatch(/PM's call/);
+    expect(result.reason).toMatch(/your call/);
+    expect(result.reason).not.toMatch(/pdlc-sync\.mjs/);
     expect(headSha(repo.repoRoot)).toBe(before);
   });
 
@@ -483,7 +485,8 @@ describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is hu
 
     const result = await cmdSessionInit(repo.repoRoot);
     expect(result.state).toBe('needs-human');
-    expect(result.reason).toMatch(/PM's call/);
+    expect(result.reason).toMatch(/your call/);
+    expect(result.reason).not.toMatch(/pdlc-sync\.mjs/);
     expect(result.reason).toContain(specRel);
     expect(headSha(repo.repoRoot)).toBe(before);
     expect(gitLogSubjects(repo.repoRoot)[0]).not.toBe('pdlc(stream): recover uncommitted work');
@@ -503,7 +506,8 @@ describe('pdlc-sync: cmdCommit — ready-edge guard (Spec grilled -> ready is hu
     const result = await cmdRecover(repo.repoRoot);
     expect(result.ok).toBe(false);
     expect(result.state).toBe('needs-human');
-    expect(result.reason).toMatch(/PM's call/);
+    expect(result.reason).toMatch(/your call/);
+    expect(result.reason).not.toMatch(/pdlc-sync\.mjs/);
     expect(headSha(repo.repoRoot)).toBe(before);
   });
 

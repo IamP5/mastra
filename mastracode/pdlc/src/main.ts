@@ -46,6 +46,7 @@ import { resolveNoRepoBoot } from './boot-repo.js';
 import { buildPdlcCreateOptions } from './create-options.js';
 import { provisionDemoStream } from './demo.js';
 import { runDoctor } from './doctor.js';
+import { renderApproveResult, runApproveReady } from './approve.js';
 import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
 import { JoinInputError, runJoinCommand } from './join.js';
 import { runMigrate } from './migrate.js';
@@ -303,6 +304,41 @@ async function runMigrateDispatch(): Promise<void> {
   }
 }
 
+/**
+ * `pdlc approve <spec-id>` — same pre-mount, interactive-TTY-only dispatch
+ * shape as `doctor`/`migrate` above. This is the PM-facing wrapper for the
+ * single human-only edge in the system (a Spec's `grilled -> ready` flip):
+ * it must never be reachable except from a live interactive terminal, so it
+ * refuses cleanly here before ever touching `.pdlc/pdlc-sync.mjs` — both when
+ * there is no real TTY (agent automation, CI, piped input) and when no
+ * spec-id was given. See src/approve.ts for the subprocess/render split.
+ */
+async function runApproveDispatch(): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    process.stderr.write(
+      'pdlc: marking a Spec "ready" is your call — run `pdlc approve <spec-id>` yourself, from your own terminal.\n',
+    );
+    process.exit(1);
+  }
+
+  const specId = process.argv[3];
+  if (!specId) {
+    process.stderr.write('pdlc: `pdlc approve` needs a spec id — run `pdlc approve <spec-id>`.\n');
+    process.exit(1);
+  }
+
+  const repoRoot = findRepoRoot(process.cwd());
+  if (!repoRoot) {
+    process.stderr.write('pdlc: run pdlc approve inside a value-stream repo.\n');
+    process.exit(1);
+  }
+
+  const result = runApproveReady(repoRoot, specId);
+  const report = renderApproveResult(specId, result);
+  for (const line of report.lines) process.stdout.write(`${line}\n`);
+  if (!report.ok) process.exitCode = 1;
+}
+
 async function tuiMain(repoRoot: string, mount: string, pipedInput?: string | null, initialMessage?: string) {
   const settings = loadSettings();
   let browserPromise: ReturnType<typeof createBrowserFromSettings> | undefined;
@@ -513,6 +549,9 @@ async function main() {
   }
   if (process.argv[2] === 'migrate') {
     return runMigrateDispatch();
+  }
+  if (process.argv[2] === 'approve') {
+    return runApproveDispatch();
   }
 
   // Strip pdlc-specific flags out of argv before anything reads it — the

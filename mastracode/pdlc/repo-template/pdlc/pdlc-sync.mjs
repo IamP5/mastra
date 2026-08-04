@@ -17,7 +17,9 @@
 //   node .pdlc/pdlc-sync.mjs session-init [--json]
 //   node .pdlc/pdlc-sync.mjs commit --scope <mount-rel> [--intent v:t:id] [--body <text>] [--json]
 //   node .pdlc/pdlc-sync.mjs recover [--json]
-//   node .pdlc/pdlc-sync.mjs approve-ready <spec-id>   (interactive-TTY only — the human-only ready-edge landing path)
+//   node .pdlc/pdlc-sync.mjs approve-ready <spec-id>   (interactive-TTY only — the human-only ready-edge landing path;
+//     `pdlc approve <spec-id>` is the PM-facing wrapper — see mastracode/pdlc/src/approve.ts — this raw subcommand
+//     stays the authoritative implementation the wrapper shells out to, never something a PM types themselves)
 //   node .pdlc/pdlc-sync.mjs push [--json]
 //   node .pdlc/pdlc-sync.mjs status [--json] [--scope <mount-rel>]
 //   node .pdlc/pdlc-sync.mjs tracker [--json] [--set owner/repo]
@@ -502,7 +504,7 @@ export async function cmdCommit(root, { scope, intent, body }) {
       return {
         ok: false,
         state: 'refused',
-        reason: `marking a Spec "ready" is the PM's call — land it yourself with "pdlc-sync.mjs approve-ready ${readyEdgeFlip.id}" from an interactive shell (${readyEdgeFlip.relPath})`,
+        reason: `marking a Spec "ready" is your call — run "pdlc approve ${readyEdgeFlip.id}" in your terminal (${readyEdgeFlip.relPath})`,
       };
     }
 
@@ -706,7 +708,7 @@ export async function cmdSessionInit(root) {
         branch,
         dirty: true,
         recovery,
-        reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's the PM's call, land it with "pdlc-sync.mjs approve-ready <spec-id>" from an interactive shell`,
+        reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's your call, run "pdlc approve <spec-id>" in your terminal`,
       };
       writeSyncStatus(root, result);
       return result;
@@ -801,7 +803,7 @@ export async function cmdRecover(root) {
     return {
       ok: false,
       state: 'needs-human',
-      reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's the PM's call, land it with "pdlc-sync.mjs approve-ready <spec-id>" from an interactive shell`,
+      reason: `a Spec's grilled -> ready flip is uncommitted (${readyFlips.join(', ')}) — that's your call, run "pdlc approve <spec-id>" in your terminal`,
     };
   }
 
@@ -1214,7 +1216,18 @@ async function main() {
       }
       case 'approve-ready': {
         const result = await cmdApproveReady(root, opts._[0]);
-        console.log(JSON.stringify(result));
+        const json = JSON.stringify(result);
+        // The `pdlc approve` wrapper (mastracode/pdlc/src/approve.ts) inherits
+        // stdin/stdout 0-2 straight from the real terminal — unchanged, so
+        // this subcommand's own TTY gate (above) stays authoritative — and
+        // opens an extra fd 3 pipe to carry the JSON result back out-of-band,
+        // so the PM's actual stdout never sees raw JSON. Fall back to stdout
+        // when fd 3 isn't open (direct/test invocation, unchanged behavior).
+        try {
+          fs.writeSync(3, `${json}\n`);
+        } catch {
+          console.log(json);
+        }
         return;
       }
       case 'push': {

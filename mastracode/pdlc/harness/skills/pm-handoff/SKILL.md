@@ -17,6 +17,10 @@ For each item, the external effect precedes the record of it:
 
 A crash between 2 and 3 leaves a visible duplicate a human can fix; the reverse order could leave `pushed` with no issue — a silent lie. One item per commit keeps each crash window one item wide.
 
+## Landing the ready flip
+
+This skill's inbox is `ready` BacklogItems, but their parent Specs are sometimes still `grilled` — a sibling slice, or a later pass over the same spec, can surface one waiting on the human gate. That flip (`grilled -> ready`) is the one edge no agent flips, the go that commits engineering capacity, and it is not this skill's job either. When you notice one, tell the PM in chat, plainly: "`<spec-id>` is grilled and ready to go — run `pdlc approve <spec-id>` in your own terminal to land it; that's the one step I can't do for you." Then keep pushing whatever else is actually `ready` — don't block the rest of the run on it. Never quote the underlying script's path or raw command syntax, and never paste raw JSON at the PM — `pdlc approve` already speaks their language.
+
 ## The run
 
 1. Open the session per [shared/PROTOCOL.md](../shared/PROTOCOL.md).
