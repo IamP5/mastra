@@ -36,7 +36,8 @@
  * mirrors `build-server.mjs`'s own flag).
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -235,11 +236,15 @@ function writeReleasePackageJson(closure) {
   const overrides = {};
   for (const name of Object.keys(closure)) {
     // Rewrite the declared range from `workspace:^` (which npm's parser
-    // rejects outright) to a syntactically valid placeholder — the
-    // top-level `overrides` entry below wins regardless of the declared
-    // range, per npm's override semantics.
-    if (dependencies[name]) dependencies[name] = pkg.version;
-    overrides[name] = `file:./vendor/${vendorFileName(name)}`;
+    // rejects outright) to the SAME `file:./vendor/<name>.tgz` string used
+    // in `overrides` below. npm's simple-form overrides require an exact
+    // match against the top-level `dependencies` entry for any package that
+    // is also a direct dependency, or `npm install` aborts with EOVERRIDE
+    // before touching the network — a placeholder version string (e.g. this
+    // package's own version) does NOT satisfy that and breaks every install.
+    const vendorSpec = `file:./vendor/${vendorFileName(name)}`;
+    if (dependencies[name]) dependencies[name] = vendorSpec;
+    overrides[name] = vendorSpec;
   }
 
   const releasePkg = {
@@ -254,6 +259,44 @@ function writeReleasePackageJson(closure) {
   };
   writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(releasePkg, null, 2)}\n`);
   log(`wrote release package.json with ${Object.keys(overrides).length} vendored override(s)`);
+}
+
+/**
+ * Generates `package-lock.json` in the stage dir (via `npm install
+ * --omit=dev --package-lock-only`) so it ships inside the release tarball —
+ * pins every public/transitive dep to exact resolved versions, matching the
+ * `overrides`-pinned vendored closure. Without this, re-running
+ * `install.sh` (or reinstalling the same tarball later) can silently
+ * resolve different semver-compatible versions of public deps, defeating
+ * "exact-pinned deps so rollback is meaningful, no silent auto-update"
+ * (spec.md §8).
+ */
+function generateLockfile() {
+  log('generating package-lock.json (npm install --omit=dev --package-lock-only)');
+  run('npm', ['install', '--omit=dev', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: stageDir });
+  if (!existsSync(path.join(stageDir, 'package-lock.json'))) {
+    throw new Error('npm install --package-lock-only did not produce package-lock.json in the stage dir');
+  }
+}
+
+/**
+ * Release gate (ticket 18 §D case 6 follow-up): unpacks the just-built
+ * tarball into a throwaway temp dir and runs the exact install install.sh
+ * performs (`npm ci --omit=dev`, matching the shipped lockfile). If this
+ * fails, the tarball is uninstallable and the release build must fail loudly
+ * rather than ship a broken artifact — this is the mechanical guard against
+ * regressing the EOVERRIDE class of bug.
+ */
+function verifyTarballInstalls(tarballPath) {
+  const verifyDir = mkdtempSync(path.join(os.tmpdir(), 'pdlc-release-verify-'));
+  try {
+    log(`verifying tarball installs cleanly (extracting to ${verifyDir})`);
+    run('tar', ['-xzf', tarballPath, '-C', verifyDir]);
+    run('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: verifyDir });
+    log('release gate passed: tarball installs cleanly with npm ci --omit=dev');
+  } finally {
+    rmSync(verifyDir, { recursive: true, force: true });
+  }
 }
 
 function packRelease(version) {
@@ -279,7 +322,9 @@ function main() {
   vendorWorkspaceClosure(closure);
   assertVendorClosureIsClean();
   writeReleasePackageJson(closure);
+  generateLockfile();
   const tarballPath = packRelease(pkg.version);
+  verifyTarballInstalls(tarballPath);
 
   log(`done — release ready at ${tarballPath}`);
 }
