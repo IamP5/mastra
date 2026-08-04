@@ -198,3 +198,75 @@ describe('runMigrate — nothing to migrate', () => {
     expect(result.stepsApplied).toEqual([]);
   });
 });
+
+describe('runMigrate — read-only skew gates the write path', () => {
+  it('a min_app-newer repo refuses to migrate — no prompt reached, no commit lands — even with a permissive ask', async () => {
+    writeStep('001-to-2');
+
+    // schema_version stays 1 (a 001-to-2 fixture step would otherwise apply);
+    // only min_app is bumped above this app's own version.
+    const typesYamlPath = path.join(repoRoot, '.pdlc', 'schema', 'types.yaml');
+    const rawTypesYaml = fs.readFileSync(typesYamlPath, 'utf8');
+    fs.writeFileSync(typesYamlPath, rawTypesYaml.replace(/^min_app: .*$/m, 'min_app: "99.0.0"'));
+    git(repoRoot, ['add', '--', '.pdlc/schema/types.yaml']);
+    execFileSync('git', ['commit', '-m', 'pdlc(stream): bump min_app for the test', '--no-verify'], {
+      cwd: repoRoot,
+      env: { ...baseEnv, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email },
+      stdio: 'pipe',
+    });
+
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+    let askCalled = false;
+    const result = await runMigrate(
+      { repoRoot },
+      { env: baseEnv, migrationsDir, isTTY: true, ask: async () => { askCalled = true; return 'migrate'; } },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(askCalled).toBe(false);
+    expect(git(repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(result.reason).not.toMatch(/\bgit\b/);
+  });
+});
+
+describe('runMigrate — double-failure reason is PM vocabulary', () => {
+  it('when the post-step restore itself fails, the reason names the outcome and next step without git commands', async () => {
+    writeStep('001-to-2', { breakChecker: true });
+    const headBefore = git(repoRoot, ['rev-parse', 'HEAD']);
+
+    // Force just the `git checkout` call (the one tryRestoreFromGitStatus's
+    // own recovery attempt makes) to fail, while every other git invocation
+    // (preconditions, status, rev-parse) passes through to the real binary —
+    // exercising the double-failure branch without breaking setup entirely.
+    const realGitPath = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdlc-migrate-fake-git-'));
+    const fakeGitPath = path.join(fakeBinDir, 'git');
+    fs.writeFileSync(
+      fakeGitPath,
+      `#!/bin/sh\nif [ "$1" = "checkout" ]; then exit 1; fi\nexec "${realGitPath}" "$@"\n`,
+    );
+    fs.chmodSync(fakeGitPath, 0o755);
+
+    try {
+      const result = await runMigrate(
+        { repoRoot },
+        {
+          env: { ...baseEnv, PATH: `${fakeBinDir}:${baseEnv.PATH}` },
+          migrationsDir,
+          isTTY: true,
+          ask: async () => 'migrate',
+        },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.state).toBe('aborted');
+      expect(result.reason).not.toMatch(/\bgit\b/);
+    } finally {
+      fs.rmSync(fakeBinDir, { recursive: true, force: true });
+      // The precondition git-status-clean check runs with the real PATH via
+      // baseEnv elsewhere, so no repo state needs restoring here beyond the
+      // temp fake-bin dir itself; assert HEAD is unaffected for completeness.
+      expect(git(repoRoot, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    }
+  });
+});

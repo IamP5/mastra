@@ -40,6 +40,7 @@ import { parseFrontmatter, parseYamlSubset } from '../repo-template/pdlc/okf-che
 import { buildCommitEnv, resolveAuthor, type Author } from './bootstrap/scaffold.js';
 import { writeManifest } from './manifest.js';
 import { resolveMounts } from './mount.js';
+import { assessSkew, bundledCheckerVersion, bundledSchemaVersion } from './skew.js';
 import { getCurrentVersion } from './version.js';
 
 const defaultMigrationsDir = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -140,6 +141,27 @@ export async function runMigrate(args: MigrateArgs, deps: MigrateDeps = {}): Pro
   const migrationsDir = deps.migrationsDir ?? defaultMigrationsDir;
   const { repoRoot } = args;
   const stepsApplied: string[] = [];
+
+  // Skew gate (ticket 19): mirrors create-options.ts's own assessSkew call so
+  // the migration write path is closed mechanically, not just by callers
+  // remembering to check skew before invoking runMigrate. A read-only verdict
+  // means this app is OLDER than what the repo requires — running rewrite.mjs
+  // or committing here would be exactly the unsafe write spec invariant 4
+  // exists to block.
+  const skew = assessSkew({
+    repoRoot,
+    appVersion: getCurrentVersion(),
+    bundledSchemaVersion: bundledSchemaVersion(),
+    bundledCheckerVersion: bundledCheckerVersion(),
+  });
+  if (skew.mode === 'read-only') {
+    return {
+      ok: false,
+      state: 'refused',
+      reason: `This value stream needs a newer pdlc-studio to migrate. ${skew.reason}`,
+      stepsApplied,
+    };
+  }
 
   if (!isTTY) {
     return { ok: false, state: 'refused', reason: 'pdlc migrate requires an interactive terminal — this is the PM\'s own action, not something agent automation can invoke', stepsApplied };
@@ -253,11 +275,16 @@ async function applyStep({ repoRoot, step, fromSchemaVersion, env, print, ask }:
     const gate = runCommittedGate(repoRoot, env);
     if (!gate.green) {
       const restoreError = tryRestoreFromGitStatus(repoRoot, env);
+      if (restoreError) {
+        // Diagnostic detail only — never surfaced in the PM-facing reason,
+        // which must not instruct a PM to run git commands.
+        print(`(automatic recovery failed: ${restoreError})`);
+      }
       return {
         ok: false,
         applied: false,
         reason: restoreError
-          ? `migrating to schema ${step.toSchemaVersion} left the content check red, AND the automatic recovery failed — the repo may be left partially migrated, restore it manually with git before retrying: ${restoreError}\n${gate.output}`
+          ? `migrating to schema ${step.toSchemaVersion} left the content check red, and the automatic recovery also failed — this value stream may be partially migrated. Ask a teammate with repository tools to restore it before retrying.\n${gate.output}`
           : `migrating to schema ${step.toSchemaVersion} left the content check red — restored the previous state:\n${gate.output}`,
       };
     }
@@ -274,11 +301,16 @@ async function applyStep({ repoRoot, step, fromSchemaVersion, env, print, ask }:
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const restoreError = tryRestoreFromGitStatus(repoRoot, env);
+    if (restoreError) {
+      // Diagnostic detail only — never surfaced in the PM-facing reason,
+      // which must not instruct a PM to run git commands.
+      print(`(automatic recovery failed: ${restoreError})`);
+    }
     return {
       ok: false,
       applied: false,
       reason: restoreError
-        ? `${reason}\nAlso failed to restore the working tree automatically — the repo may be left partially migrated, restore it manually with git: ${restoreError}`
+        ? `${reason}\nThe automatic recovery also failed — this value stream may be partially migrated. Ask a teammate with repository tools to restore it before retrying.`
         : reason,
     };
   }
