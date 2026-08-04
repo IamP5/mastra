@@ -15,10 +15,18 @@ import { ChatLayout } from '../ChatLayout';
 // `TooltipProvider`, see the ticket 12 commit 0f9276496a). Mock the three
 // playground-ui resize modules `ChatLayout` imports directly instead, to a
 // plain DOM passthrough that preserves the `data-group`/`data-panel`/
-// `data-separator` markers this suite asserts on.
+// `data-separator` markers this suite asserts on. `Panel` is re-exported from
+// `resize/panel-group` (not imported bare from `react-resizable-panels`) so
+// `ChatLayout` only ever touches playground-ui's module instance — mock it
+// alongside `PanelGroup` here.
 vi.mock('@mastra/playground-ui/resize/panel-group', () => ({
   PanelGroup: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <div data-group="" className={className}>
+      {children}
+    </div>
+  ),
+  Panel: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-panel="" className={className}>
       {children}
     </div>
   ),
@@ -32,13 +40,6 @@ vi.mock('@mastra/playground-ui/resize/collapsible-panel', () => ({
 }));
 vi.mock('@mastra/playground-ui/resize/separator', () => ({
   PanelSeparator: () => <div data-separator="" />,
-}));
-vi.mock('react-resizable-panels', () => ({
-  Panel: ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div data-panel="" className={className}>
-      {children}
-    </div>
-  ),
 }));
 
 function getBackdrop(container: HTMLElement) {

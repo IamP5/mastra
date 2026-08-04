@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
-import { Panel } from 'react-resizable-panels';
 import { CollapsiblePanel } from '@mastra/playground-ui/resize/collapsible-panel';
-import { PanelGroup } from '@mastra/playground-ui/resize/panel-group';
+import { Panel, PanelGroup } from '@mastra/playground-ui/resize/panel-group';
 import { PanelSeparator } from '@mastra/playground-ui/resize/separator';
 
 import type { PanelLayout } from '../domains/kb/kb-panel-storage';

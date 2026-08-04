@@ -74,3 +74,22 @@ if (!window.PointerEvent) {
     }
   } as unknown as typeof window.PointerEvent;
 }
+
+// jsdom has no ResizeObserver; `react-resizable-panels`' `Group` mounts one
+// (via `PanelGroup`/`ChatLayout`) to track container size. Without this stub
+// it crashes on mount with "n is not a constructor".
+if (!window.ResizeObserver) {
+  window.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof window.ResizeObserver;
+}
+
+// jsdom has no `Element.getAnimations`; base-ui's `ScrollAreaViewport` (used
+// by pages that now render through `ChatLayout`'s real `PanelGroup`) polls it
+// from a timeout to fade the scrollbar. Same gap/fix as
+// `packages/playground-ui`'s `message-scroller.test.tsx`.
+if (!Element.prototype.getAnimations) {
+  Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
+}
