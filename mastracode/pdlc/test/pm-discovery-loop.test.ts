@@ -287,7 +287,11 @@ describe('pm-discovery loop: full charter -> frame -> solutioning -> decomposing
         title: 'Concierge onboarding',
         status: 'candidate',
         coverage: [
-          'Waived — desirability, usability, feasibility, viability, and ethical all accepted as residual risk; this candidate is a fallback, not the lead.',
+          '- desirability: waived — accepted as residual risk; this candidate is a fallback, not the lead.',
+          '- usability: waived — accepted as residual risk.',
+          '- feasibility: waived — accepted as residual risk.',
+          '- viability: waived — accepted as residual risk.',
+          '- ethical: waived — accepted as residual risk.',
         ],
       }),
     );
@@ -298,7 +302,11 @@ describe('pm-discovery loop: full charter -> frame -> solutioning -> decomposing
         title: 'In-app nudges',
         status: 'candidate',
         coverage: [
-          'Waived — desirability, usability, feasibility, viability, and ethical all accepted as residual risk; this candidate is a fallback, not the lead.',
+          '- desirability: waived — accepted as residual risk; this candidate is a fallback, not the lead.',
+          '- usability: waived — accepted as residual risk.',
+          '- feasibility: waived — accepted as residual risk.',
+          '- viability: waived — accepted as residual risk.',
+          '- ethical: waived — accepted as residual risk.',
         ],
       }),
     );
