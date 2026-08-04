@@ -109,6 +109,14 @@ function requireText(value: string, field: string): string {
   if (trimmed === '---') {
     throw new ScaffoldError(`"${field}" must not be exactly "---"`);
   }
+  // Title fields are stamped verbatim into markdown link text
+  // (`[title](target)`, and the `* [title](path) - desc` bullet). Either
+  // bracket can break or forge the `[...]` link shape that okf-check's
+  // extractLinks regex parses, which surfaces as a mislabeled GateRedError
+  // ("scaffolder bug") instead of a clean up-front refusal of bad input.
+  if (/[[\]]/.test(trimmed)) {
+    throw new ScaffoldError(`"${field}" must not contain "[" or "]"`);
+  }
   return trimmed;
 }
 

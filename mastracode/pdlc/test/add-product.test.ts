@@ -118,6 +118,15 @@ describe('addProduct — green path', () => {
     expect(productIndex).toContain('pdlc_schema: 2');
     expect(productIndex).not.toContain('pdlc_schema: 1');
   });
+
+  it('rejects a productName containing "]" as a clean ScaffoldError with no rollback needed', () => {
+    expect(() => addProduct(repoRoot, { productName: 'Foo] Bar', productDesc: 'The payouts product.' }, fixedOpts)).toThrow(
+      ScaffoldError,
+    );
+    expect(fs.existsSync(path.join(repoRoot, 'products/payouts'))).toBe(false);
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: repoRoot }).toString();
+    expect(status).toBe('');
+  });
 });
 
 describe('addProduct — red-path rollback', () => {

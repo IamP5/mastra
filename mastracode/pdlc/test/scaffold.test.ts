@@ -244,6 +244,24 @@ describe('scaffoldValueStream — refusals', () => {
     expect(fs.existsSync(target)).toBe(false);
     expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
   });
+
+  it('rejects a productName containing "]" as a clean ScaffoldError, not a GateRedError', () => {
+    const target = path.join(workDir, 'payments');
+    expect(() =>
+      scaffoldValueStream({ ...fixedAnswers, productName: 'Foo] Bar', targetDir: target }, fixedOpts),
+    ).toThrow(ScaffoldError);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
+  });
+
+  it('rejects a streamName containing "]" as a clean ScaffoldError, not a GateRedError, and leaves no tmp dir', () => {
+    const target = path.join(workDir, 'payments');
+    expect(() =>
+      scaffoldValueStream({ ...fixedAnswers, streamName: 'Pay]ments', targetDir: target }, fixedOpts),
+    ).toThrow(ScaffoldError);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.readdirSync(workDir).some((s) => s.includes('.tmp-'))).toBe(false);
+  });
 });
 
 describe('slug helpers', () => {
