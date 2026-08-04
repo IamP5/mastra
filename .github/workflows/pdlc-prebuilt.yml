@@ -122,7 +122,10 @@ jobs:
           tag_name: ${{ github.event.inputs.self_contained == 'true' && 'latest-self-contained' || 'latest' }}
           name: pdlc-studio (${{ github.sha }})
           draft: false
-          prerelease: true
+          # NOT true: GitHub's `releases/latest/download/...` URL (install.sh's
+          # default) and `make_latest` both exclude/ignore prereleases, so a
+          # prerelease published here would be unreachable by the installer.
+          prerelease: false
           make_latest: true
           files: |
             mastracode/pdlc/release/pdlc-studio.tar.gz
