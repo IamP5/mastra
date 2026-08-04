@@ -87,6 +87,7 @@ types:
     required: [title, description, method, status]
     method: [interview, prototype-test, survey, data-analysis, fake-door, concierge]
     status: [planned, running, concluded]
+    result: [supported, refuted, inconclusive]
     links: { assumptions: [Assumption] }
 
   Research:

@@ -124,4 +124,9 @@ describe('types.yaml registry', () => {
     expect(registry.types.Spec.status).toEqual(['draft', 'grilled', 'ready', 'handed-off', 'superseded']);
     expect(registry.types.BacklogItem.status).toEqual(['draft', 'ready', 'pushed', 'dropped']);
   });
+
+  it('pins Experiment.result to the closed set [supported, refuted, inconclusive]', () => {
+    const registry = loadRegistry();
+    expect(registry.types.Experiment.result).toEqual(['supported', 'refuted', 'inconclusive']);
+  });
 });

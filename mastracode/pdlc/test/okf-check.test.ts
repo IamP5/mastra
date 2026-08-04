@@ -194,6 +194,29 @@ describe('okf-check: L2 fields', () => {
     expect(findings.some((f: any) => f.layer === 2 && f.severity === 'error' && /result/.test(f.msg))).toBe(true);
   });
 
+  it('fails when a concluded Experiment has a result outside the closed set', () => {
+    corrupt((dir) => {
+      const p = path.join(dir, 'products/checkout/discoveries/competitor-tracking/experiments/01-prototype-test.md');
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('result: refuted\n', 'result: bogus-value\n'));
+    });
+    const findings = runCheck(tmpDir, undefined);
+    expect(
+      findings.some(
+        (f: any) =>
+          f.layer === 2 &&
+          f.severity === 'error' &&
+          f.msg === '"result: bogus-value" is not in the closed set [supported, refuted, inconclusive]',
+      ),
+    ).toBe(true);
+  });
+
+  it('is green when a concluded Experiment has result: refuted', () => {
+    writeConformantRepo(tmpDir, repoTemplateDir);
+    const findings = runCheck(tmpDir, undefined);
+    const errors = findings.filter((f: any) => f.severity === 'error');
+    expect(errors).toEqual([]);
+  });
+
   it('fails when a resolved Discovery has an open question', () => {
     corrupt((dir) => {
       const p = path.join(dir, 'products/checkout/discoveries/competitor-tracking/questions/01-should-we-track-competitors.md');
