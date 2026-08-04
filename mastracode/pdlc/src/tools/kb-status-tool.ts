@@ -7,7 +7,7 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-import { findingsToPmLines, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
+import { findingsToPmLines, pmSafeError, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
 
 export const kbStatusOutputSchema = z.looseObject({
   state: z.string(),
@@ -15,9 +15,12 @@ export const kbStatusOutputSchema = z.looseObject({
   details: z.array(z.string()).optional(),
 });
 
-export function translateStatus(result: Record<string, unknown>): { state: string; message: string; details?: string[] } {
+export function translateStatus(
+  result: Record<string, unknown>,
+  repoRoot?: string,
+): { state: string; message: string; details?: string[] } {
   if (result.ok === false && typeof result.error === 'string') {
-    return { state: 'needs-you', message: `Couldn't check on your work: ${result.error}` };
+    return pmSafeError(result.error, 'check on your work', repoRoot);
   }
   const dirty = Boolean(result.dirty);
   const check = result.check;
@@ -39,6 +42,24 @@ export function translateStatus(result: Record<string, unknown>): { state: strin
   if (cached?.state === 'local-only') {
     return { state: 'ok', message: 'Saved locally.' };
   }
+  if (cached?.state === 'auth-needed') {
+    return {
+      state: 'needs-you',
+      message: 'Your work is saved on this computer, but sharing is paused until you sign in again — run: gh auth login.',
+    };
+  }
+  if (cached?.state === 'needs-human') {
+    const details = findingsToPmLines((cached.findings as Finding[] | undefined) ?? undefined);
+    const message = typeof cached.reason === 'string' ? cached.reason : 'Something needs your attention before this can sync with your team.';
+    return details.length > 0 ? { state: 'needs-you', message, details } : { state: 'needs-you', message };
+  }
+  if (cached && cached.state !== 'ok') {
+    // Any cached state cmdSessionInit could someday write that this
+    // translator doesn't yet know about must never fall through to the
+    // reassuring "ok" message below — that would silently report sharing
+    // as working when it's actually in an unrecognized state.
+    return { state: 'needs-you', message: 'Sharing may not be working right now — check with an engineer.' };
+  }
   return { state: 'ok', message: 'Up to date with your team.' };
 }
 
@@ -54,9 +75,9 @@ export function buildKbStatusTool({ repoRoot, mount }: KbToolPaths) {
     execute: async () => {
       try {
         const result = runSync(repoRoot, ['status', '--json', '--scope', scope]);
-        return translateStatus(result);
+        return translateStatus(result, repoRoot);
       } catch (err) {
-        return { state: 'needs-you', message: `Couldn't check on your work: ${err instanceof Error ? err.message : String(err)}` };
+        return pmSafeError(err instanceof Error ? err.message : String(err), 'check on your work', repoRoot);
       }
     },
   });
