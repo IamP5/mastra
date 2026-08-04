@@ -3,7 +3,7 @@ import { CollapsiblePanel } from '@mastra/playground-ui/resize/collapsible-panel
 import { Panel, PanelGroup } from '@mastra/playground-ui/resize/panel-group';
 import { PanelSeparator } from '@mastra/playground-ui/resize/separator';
 
-import type { PanelLayout } from '../domains/kb/kb-panel-storage';
+import { CHAT_MAIN_PANEL_ID, KB_DOC_PANEL_ID, type PanelLayout } from '../domains/kb/kb-panel-storage';
 
 type ChatLayoutProps = {
   sidebar: ReactNode;
@@ -74,7 +74,7 @@ export function ChatLayout({
         defaultLayout={defaultPanelLayout}
         onLayoutChanged={onPanelLayoutChanged}
       >
-        <Panel id="chat-main" minSize={360} className="flex h-full min-w-0 flex-col overflow-y-scroll">
+        <Panel id={CHAT_MAIN_PANEL_ID} minSize={360} className="flex h-full min-w-0 flex-col overflow-y-scroll">
           {mainColumn}
         </Panel>
         {panel !== undefined ? (
@@ -82,7 +82,7 @@ export function ChatLayout({
             <PanelSeparator />
             <CollapsiblePanel
               direction="right"
-              id="kb-doc-panel"
+              id={KB_DOC_PANEL_ID}
               minSize={280}
               maxSize="60%"
               defaultSize="40%"

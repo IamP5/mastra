@@ -2,8 +2,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { loadKbPanelLayout, saveKbPanelLayout } from '../../domains/kb/kb-panel-storage';
 import { ChatLayout } from '../ChatLayout';
 
 // `packages/playground-ui`'s dist resolves `react-resizable-panels` through
@@ -19,12 +20,34 @@ import { ChatLayout } from '../ChatLayout';
 // `resize/panel-group` (not imported bare from `react-resizable-panels`) so
 // `ChatLayout` only ever touches playground-ui's module instance — mock it
 // alongside `PanelGroup` here.
+//
+// `PanelGroup`'s mock fires `onLayoutChanged` on mount with `{'chat-main':
+// 100}` — mirroring the real `react-resizable-panels` behavior verified in
+// ticket 13's finding: the callback only reports currently-registered
+// panels, so when `panel` is undefined only `chat-main` is mounted. This
+// lets tests exercise the exact regression scenario (mount with no panel
+// while a two-panel layout is persisted) without needing the real library
+// under jsdom.
 vi.mock('@mastra/playground-ui/resize/panel-group', () => ({
-  PanelGroup: ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div data-group="" className={className}>
-      {children}
-    </div>
-  ),
+  PanelGroup: ({
+    children,
+    className,
+    onLayoutChanged,
+  }: {
+    children?: ReactNode;
+    className?: string;
+    onLayoutChanged?: (layout: Record<string, number>) => void;
+  }) => {
+    useEffect(() => {
+      onLayoutChanged?.({ 'chat-main': 100 });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return (
+      <div data-group="" className={className}>
+        {children}
+      </div>
+    );
+  },
   Panel: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <div data-panel="" className={className}>
       {children}
@@ -164,7 +187,7 @@ describe('ChatLayout', () => {
       expect(screen.getByLabelText('probe')).toHaveValue('hello');
     });
 
-    it('calls onPanelLayoutChanged and honors defaultPanelLayout', () => {
+    it('calls onPanelLayoutChanged on mount with the layout PanelGroup reports', () => {
       const onPanelLayoutChanged = vi.fn();
       render(
         <ChatLayout
@@ -177,6 +200,34 @@ describe('ChatLayout', () => {
       );
 
       expect(screen.getByText('panel-slot')).toBeInTheDocument();
+      expect(onPanelLayoutChanged).toHaveBeenCalledWith({ 'chat-main': 100 });
+    });
+  });
+
+  describe('given panel is undefined and a two-panel layout was previously persisted (regression: ticket 13)', () => {
+    afterEach(() => {
+      localStorage.clear();
+      delete window.__MASTRACODE_CONFIG__;
+    });
+
+    it('does not clobber the persisted layout when onPanelLayoutChanged is wired to saveKbPanelLayout', () => {
+      saveKbPanelLayout({ 'chat-main': 55, 'kb-doc-panel': 45 });
+
+      render(
+        <ChatLayout
+          sidebar={<div />}
+          content={<div>content-slot</div>}
+          // `panel` is undefined — only `chat-main` is registered, exactly
+          // the mount-with-panel-closed scenario from the finding.
+          onPanelLayoutChanged={saveKbPanelLayout}
+        />,
+      );
+
+      // The mocked PanelGroup fires onLayoutChanged({'chat-main': 100}) on
+      // mount; saveKbPanelLayout's guard (kb-panel-storage.ts) must reject
+      // it as incomplete, leaving the previously saved two-panel layout
+      // intact instead of overwriting it with a degenerate one-key value.
+      expect(loadKbPanelLayout()).toEqual({ 'chat-main': 55, 'kb-doc-panel': 45 });
     });
   });
 });

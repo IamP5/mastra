@@ -17,8 +17,8 @@ describe('kb-panel-storage', () => {
 
   it('uses the distribution-scoped storage key (storagePrefix from window.__MASTRACODE_CONFIG__)', () => {
     window.__MASTRACODE_CONFIG__ = { storagePrefix: 'pdlc' };
-    saveKbPanelLayout({ 'chat-main': 55 });
-    expect(localStorage.getItem('pdlc.kbPanelLayout')).toBe(JSON.stringify({ 'chat-main': 55 }));
+    saveKbPanelLayout({ 'chat-main': 55, 'kb-doc-panel': 45 });
+    expect(localStorage.getItem('pdlc.kbPanelLayout')).toBe(JSON.stringify({ 'chat-main': 55, 'kb-doc-panel': 45 }));
     expect(localStorage.getItem('mastracode.kbPanelLayout')).toBeNull();
   });
 
@@ -32,6 +32,23 @@ describe('kb-panel-storage', () => {
     expect(loadKbPanelLayout()).toBeUndefined();
 
     localStorage.setItem('mastracode.kbPanelLayout', JSON.stringify([1, 2, 3]));
+    expect(loadKbPanelLayout()).toBeUndefined();
+  });
+
+  it('never persists a layout missing the kb-doc-panel key (leaves a previously stored two-key layout intact)', () => {
+    saveKbPanelLayout({ 'chat-main': 60, 'kb-doc-panel': 40 });
+    expect(loadKbPanelLayout()).toEqual({ 'chat-main': 60, 'kb-doc-panel': 40 });
+
+    // Regression scenario: mount or panel-close reports only the registered
+    // chat-main panel. This must be a no-op, not a partial overwrite.
+    saveKbPanelLayout({ 'chat-main': 100 });
+    expect(loadKbPanelLayout()).toEqual({ 'chat-main': 60, 'kb-doc-panel': 40 });
+  });
+
+  it('loads a stored one-key layout (missing kb-doc-panel) as undefined', () => {
+    // Simulates an already-clobbered value written before this guard
+    // existed (or written directly to localStorage some other way).
+    localStorage.setItem('mastracode.kbPanelLayout', JSON.stringify({ 'chat-main': 100 }));
     expect(loadKbPanelLayout()).toBeUndefined();
   });
 
