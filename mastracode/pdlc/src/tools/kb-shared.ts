@@ -6,6 +6,7 @@
  * subprocess.
  */
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 export interface KbToolPaths {
@@ -44,6 +45,33 @@ export function runSync(repoRoot: string, args: string[]): Record<string, unknow
     encoding: 'utf8',
   });
   return JSON.parse(out) as Record<string, unknown>;
+}
+
+/**
+ * The single choke point every kb_* tool must route raw git/exec text
+ * through before it can reach the PM. Spec invariant 7 ("The PM never sees
+ * git") is violated the instant `result.error`/`err.message` — which can
+ * contain literal `Command failed: git commit -m ...` style text — is
+ * interpolated straight into a PM-facing `message`/`details` field. This
+ * returns a generic, PM-safe refusal and best-effort appends the raw text
+ * to a non-PM-facing log file (`.pdlc/local/last-error.log`) instead, so
+ * the information isn't lost, just kept out of chat.
+ */
+export function pmSafeError(raw: string, verbPhrase: string, repoRoot?: string): { state: string; message: string } {
+  if (repoRoot) {
+    try {
+      const logPath = path.join(repoRoot, '.pdlc', 'local', 'last-error.log');
+      fs.mkdirSync(path.dirname(logPath), { recursive: true });
+      fs.appendFileSync(logPath, `${new Date().toISOString()} [${verbPhrase}] ${raw}\n`);
+    } catch {
+      // Best-effort only — a logging failure must never block or alter the
+      // PM-safe message returned below.
+    }
+  }
+  return {
+    state: 'needs-you',
+    message: `Couldn't ${verbPhrase} — something went wrong on this computer. Try again; if it keeps happening, ask an engineer.`,
+  };
 }
 
 export type Finding = { layer: number; severity: string; path: string; msg: string };

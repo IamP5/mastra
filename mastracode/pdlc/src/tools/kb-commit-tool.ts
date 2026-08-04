@@ -8,7 +8,7 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-import { findingsToPmLines, refuseReadOnly, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
+import { findingsToPmLines, pmSafeError, refuseReadOnly, runSync, scopeArg, type Finding, type KbToolPaths } from './kb-shared.js';
 
 export const kbCommitOutputSchema = z.looseObject({
   state: z.string(),
@@ -16,9 +16,12 @@ export const kbCommitOutputSchema = z.looseObject({
   details: z.array(z.string()).optional(),
 });
 
-export function translateCommit(result: Record<string, unknown>): { state: string; message: string; details?: string[] } {
+export function translateCommit(
+  result: Record<string, unknown>,
+  repoRoot?: string,
+): { state: string; message: string; details?: string[] } {
   if (result.ok === false && typeof result.error === 'string') {
-    return { state: 'needs-you', message: `Couldn't save your work: ${result.error}` };
+    return pmSafeError(result.error, 'save your work', repoRoot);
   }
   if (result.state === 'noop') {
     return { state: 'ok', message: 'Nothing to save — no changes were made.' };
@@ -71,9 +74,9 @@ export function buildKbCommitTool({ repoRoot, mount, readOnly }: KbToolPaths) {
         const args = ['commit', '--json', '--scope', scope];
         if (intent) args.push('--intent', intent);
         const result = runSync(repoRoot, args);
-        return translateCommit(result);
+        return translateCommit(result, repoRoot);
       } catch (err) {
-        return { state: 'needs-you', message: `Couldn't save your work: ${err instanceof Error ? err.message : String(err)}` };
+        return pmSafeError(err instanceof Error ? err.message : String(err), 'save your work', repoRoot);
       }
     },
   });
