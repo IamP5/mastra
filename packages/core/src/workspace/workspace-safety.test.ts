@@ -343,6 +343,29 @@ describe('Workspace Safety Features', () => {
       await workspace.destroy();
     });
 
+    it('should exclude execute_command and kill_process in readonly mode', async () => {
+      const workspace = new Workspace({
+        filesystem: new LocalFilesystem({
+          basePath: tempDir,
+          readOnly: true,
+        }),
+        sandbox: new LocalSandbox({ workingDirectory: tempDir }),
+      });
+      await workspace.init();
+
+      const tools = await createWorkspaceTools(workspace);
+
+      // Shell execution and its process-management companion must be closed
+      // off in a read-only workspace — they are the write path.
+      expect(tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]).toBeUndefined();
+      expect(tools[WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS]).toBeUndefined();
+
+      // Pure reads still work standalone.
+      expect(tools[WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]).toBeDefined();
+
+      await workspace.destroy();
+    });
+
     it('should include write tools when not readonly', async () => {
       const workspace = new Workspace({
         filesystem: new LocalFilesystem({
