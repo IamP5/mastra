@@ -14,7 +14,13 @@ import { parseFrontmatter, parseYamlSubset } from '../../repo-template/pdlc/okf-
 import { writeManifest } from '../manifest.js';
 import { copyDir, stampTree } from './template.js';
 
-const repoTemplateDir = fileURLToPath(new URL('../../repo-template', import.meta.url));
+// `../../` fits this file's `src/bootstrap/` depth; the tsup bundle flattens
+// everything into `dist/cli.js`, one level shallower, where only `../`
+// reaches the package root — probe both instead of assuming either layout.
+const repoTemplateDir =
+  [new URL('../../repo-template', import.meta.url), new URL('../repo-template', import.meta.url)]
+    .map(u => fileURLToPath(u))
+    .find(p => fs.existsSync(p)) ?? fileURLToPath(new URL('../../repo-template', import.meta.url));
 
 export class ScaffoldError extends Error {}
 

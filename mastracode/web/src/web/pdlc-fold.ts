@@ -17,7 +17,7 @@
  * `t0HarnessDir` (env var override + cwd candidates covering both `mastra
  * dev`/`vite` cwds) and passed in explicitly.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { PdlcDirtyTreeProcessor } from '../../../pdlc/src/processors/dirty-tree.js';
@@ -27,7 +27,7 @@ import type { Mount } from '../../../pdlc/src/mount.js';
 import { assessSkew, bundledCheckerVersion, bundledSchemaVersion } from '../../../pdlc/src/skew.js';
 import { buildPdlcSubagents } from '../../../pdlc/src/subagents.js';
 import { buildKbTools } from '../../../pdlc/src/tools/kb-tools.js';
-import { getCurrentVersion } from '../../../pdlc/src/version.js';
+import { tryGetCurrentVersion } from '../../../pdlc/src/version.js';
 import { isWebAuthEnabled } from './auth.js';
 
 /** `['1','true','yes','on']` idiom shared with T0_CODE (src/mastra/index.ts). */
@@ -74,13 +74,41 @@ export interface PdlcFold {
   runtimeConfig: PdlcRuntimeConfig;
 }
 
-/** Candidates cover both cwds the entry runs under (mirrors `t0HarnessDir`). */
+/**
+ * Env override first (prod `serve.ts` always sets it), then a walk up from
+ * cwd checking each ancestor for a `pdlc/harness` child — cwd-independent,
+ * unlike fixed `../`-candidate lists: `mastra dev` runs the bundled entry
+ * with a cwd nested under `src/mastra/`, which the t0-style two-candidate
+ * resolution never covered. Any cwd at or below the `mastracode/` dir finds
+ * `mastracode/pdlc/harness`.
+ */
 function resolveHarnessDir(): string {
-  return (
-    process.env.PDLC_HARNESS_DIR ??
-    [resolve(process.cwd(), '../pdlc/harness'), resolve(process.cwd(), '../../../pdlc/harness')].find(existsSync) ??
-    resolve(process.cwd(), '../pdlc/harness')
-  );
+  const fromEnv = (process.env.PDLC_HARNESS_DIR ?? '').trim();
+  if (fromEnv) return fromEnv;
+  let dir = process.cwd();
+  for (;;) {
+    const candidate = resolve(dir, 'pdlc/harness');
+    if (existsSync(candidate)) return candidate;
+    const sibling = resolve(dir, '../pdlc/harness');
+    if (existsSync(sibling)) return sibling;
+    const parent = resolve(dir, '..');
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return resolve(process.cwd(), '../pdlc/harness');
+}
+
+/** `<pkg>/harness` → `<pkg>/package.json` version, if it is the pdlc package. */
+function readPdlcPackageVersion(harnessDir: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(harnessDir, '../package.json'), 'utf8')) as {
+      name?: string;
+      version?: string;
+    };
+    return pkg.name === 'pdlc-studio' && typeof pkg.version === 'string' ? pkg.version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -113,12 +141,37 @@ export async function resolvePdlcFold(): Promise<PdlcFold | undefined> {
   // exactly. This function does NOT call buildPdlcCreateOptions (see the
   // file-level doc comment), so the same wiring must be applied here too, or
   // the studio surface (the default UX) is left unprotected.
-  const skew = assessSkew({
-    repoRoot,
-    appVersion: getCurrentVersion(),
-    bundledSchemaVersion: bundledSchemaVersion(),
-    bundledCheckerVersion: bundledCheckerVersion(),
-  });
+  // The pdlc package's version, anchored to the resolved harness dir
+  // (`<pkg>/harness` → `<pkg>/package.json`) — `getCurrentVersion()`'s own
+  // `import.meta.url` anchor points into `.mastra/output/` once `mastra
+  // build`/`mastra dev` bundles this file, where no package.json exists (it
+  // crashed the dev server boot). Falls back to the non-throwing variant;
+  // `undefined` makes assessSkew skip only the min_app comparison.
+  const appVersion = readPdlcPackageVersion(harnessDir) ?? tryGetCurrentVersion();
+  if (appVersion === undefined) {
+    console.warn('[pdlc-studio] app version could not be determined — the min_app skew check is skipped for this boot.');
+  }
+  // Bundled schema/checker versions must also be anchored to the resolved
+  // package root, not `import.meta.url` (see appVersion above — the mastra
+  // bundle relocates skew.ts into `.mastra/output/`). If even that fails
+  // (harness dir missing → no package root), fail SAFE per invariant 4: an
+  // app that can't read its own bundled schema must not write into any repo.
+  let skew;
+  try {
+    const pdlcPackageRoot = resolve(harnessDir, '..');
+    skew = assessSkew({
+      repoRoot,
+      appVersion,
+      bundledSchemaVersion: bundledSchemaVersion(pdlcPackageRoot),
+      bundledCheckerVersion: bundledCheckerVersion(pdlcPackageRoot),
+    });
+  } catch {
+    skew = {
+      mode: 'read-only' as const,
+      reason:
+        'pdlc-studio could not load its own schema for this boot — opening read-only to protect your value stream. Restart pdlc-studio (or set PDLC_HARNESS_DIR) to make changes.',
+    };
+  }
   const readOnly = skew.mode === 'read-only' ? { reason: skew.reason } : undefined;
   const extraInstructions = readOnly
     ? [...harness.extraInstructions, `This value stream needs a newer pdlc-studio to open for editing — it is read-only right now. ${readOnly.reason}`]

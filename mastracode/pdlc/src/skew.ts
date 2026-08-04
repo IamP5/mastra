@@ -34,7 +34,15 @@ export interface SkewResult {
 
 export interface AssessSkewArgs {
   repoRoot: string;
-  appVersion: string;
+  /**
+   * The running app's semver. `undefined` means the version genuinely could
+   * not be determined (bundled contexts with no package.json anchor, see
+   * `tryGetCurrentVersion`) — the `min_app` comparison is skipped rather than
+   * inventing a version that would either false-lock the repo (too low) or
+   * silently defeat the gate (too high). Schema/checker comparisons still
+   * apply, so invariant 4's schema-based protection is unaffected.
+   */
+  appVersion: string | undefined;
   bundledSchemaVersion: number;
   bundledCheckerVersion: string;
 }
@@ -58,16 +66,26 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/** Reads this package's bundled `.pdlc/schema/types.yaml` `schema_version`. */
-export function bundledSchemaVersion(): number {
-  const raw = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'schema', 'types.yaml'), 'utf8');
+/**
+ * Reads this package's bundled `.pdlc/schema/types.yaml` `schema_version`.
+ *
+ * `packageRoot` overrides the `import.meta.url`-derived template location for
+ * callers whose bundler relocated this module away from the package layout
+ * (the web fold under `mastra build` lands in `.mastra/output/`, where the
+ * pdlc package is not an ancestor at all) — same escape hatch pattern as
+ * `buildPdlcHarnessConfig(harnessDir)`.
+ */
+export function bundledSchemaVersion(packageRoot?: string): number {
+  const templateDir = packageRoot ? path.join(packageRoot, 'repo-template') : repoTemplateDir;
+  const raw = fs.readFileSync(path.join(templateDir, 'pdlc', 'schema', 'types.yaml'), 'utf8');
   const parsed = parseYamlSubset(raw) as { schema_version?: string | number };
   return Number(parsed.schema_version);
 }
 
-/** Reads this package's bundled `.pdlc/okf-check.mjs` `CHECKER_VERSION` by regex (never imported in-process). */
-export function bundledCheckerVersion(): string {
-  const raw = fs.readFileSync(path.join(repoTemplateDir, 'pdlc', 'okf-check.mjs'), 'utf8');
+/** Reads this package's bundled `.pdlc/okf-check.mjs` `CHECKER_VERSION` by regex (never imported in-process). `packageRoot`: see `bundledSchemaVersion`. */
+export function bundledCheckerVersion(packageRoot?: string): string {
+  const templateDir = packageRoot ? path.join(packageRoot, 'repo-template') : repoTemplateDir;
+  const raw = fs.readFileSync(path.join(templateDir, 'pdlc', 'okf-check.mjs'), 'utf8');
   const m = CHECKER_VERSION_RE.exec(raw);
   return m ? m[1]! : '0.0.0';
 }
@@ -128,7 +146,7 @@ export function assessSkew({ repoRoot, appVersion, bundledSchemaVersion: bundled
     };
   }
 
-  if (compareSemver(repo.minApp, appVersion) > 0) {
+  if (appVersion !== undefined && compareSemver(repo.minApp, appVersion) > 0) {
     return {
       mode: 'read-only',
       reason: `This value stream needs pdlc-studio v${repo.minApp} or newer (this is v${appVersion}) — opening read-only. Update pdlc-studio to make changes.`,

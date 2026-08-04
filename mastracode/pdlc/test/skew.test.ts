@@ -76,6 +76,17 @@ describe('assessSkew', () => {
     expect(result.reason).toMatch(/newer pdlc-studio|newer/i);
   });
 
+  it('undefined app version -> min_app comparison skipped, schema checks still apply', () => {
+    const raw = fs.readFileSync(typesYamlPath(), 'utf8');
+    fs.writeFileSync(typesYamlPath(), raw.replace(/^min_app: .*$/m, 'min_app: "99.0.0"'));
+    // min_app alone must not lock the repo when the app version is unknown...
+    expect(assessSkew({ ...baseArgs(), appVersion: undefined }).mode).toBe('ok');
+    // ...but a newer repo schema still does.
+    const bumped = fs.readFileSync(typesYamlPath(), 'utf8').replace(/^schema_version: .*$/m, 'schema_version: 99');
+    fs.writeFileSync(typesYamlPath(), bumped);
+    expect(assessSkew({ ...baseArgs(), appVersion: undefined }).mode).toBe('read-only');
+  });
+
   it('repo schema newer than bundled -> read-only', () => {
     const raw = fs.readFileSync(typesYamlPath(), 'utf8');
     fs.writeFileSync(typesYamlPath(), raw.replace(/^schema_version: .*$/m, 'schema_version: 999'));
