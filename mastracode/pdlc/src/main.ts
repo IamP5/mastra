@@ -47,7 +47,7 @@ import { buildPdlcCreateOptions } from './create-options.js';
 import { provisionDemoStream } from './demo.js';
 import { runDoctor } from './doctor.js';
 import { renderApproveResult, runApproveReady } from './approve.js';
-import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode } from './init.js';
+import { buildInitGreeting, InitInputError, runInitCommand, selectInitMode, type AskFn } from './init.js';
 import { JoinInputError, runJoinCommand } from './join.js';
 import { runMigrate } from './migrate.js';
 import { findRepoRoot, resolveMounts, selectMount, stripBooleanFlag, stripMountFlag, stripValueFlag } from './mount.js';
@@ -189,29 +189,47 @@ process.on('unhandledRejection', reason => {
  * product bundle instead of root (mount-trap risk, ticket 10).
  */
 async function runInitDispatch(): Promise<void> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const ask = async (question: string): Promise<string> => rl.question(question);
+  const argvAfterInit = process.argv.slice(3);
+  const mode = selectInitMode(argvAfterInit);
+
+  // Headless (`pdlc init -p ...`) or no TTY: there is no terminal to prompt
+  // in, so every answer runInitCommand needs must already be on the command
+  // line. A readline `ask` here would hang forever on a non-TTY stdin (or
+  // silently read EOF as ''), so `pdlc init -p ...` with missing flags used
+  // to fall through to a headless boot with garbage answers instead of
+  // failing loudly. Fail fast instead: `ask` immediately throws, naming the
+  // missing flag, so runInitCommand's InitInputError path below always fires
+  // when a required answer isn't already on the command line. Only the TUI
+  // (real-TTY) path builds a real readline `ask`.
+  let rl: ReturnType<typeof createInterface> | undefined;
+  const ask: AskFn =
+    mode === 'headless'
+      ? async question => {
+          throw new InitInputError(`non-interactive init needs an answer for "${question.trim()}" — pass it as a flag (e.g. --stream-desc)`);
+        }
+      : (() => {
+          rl = createInterface({ input: process.stdin, output: process.stdout });
+          const interactiveRl = rl;
+          return question => interactiveRl.question(question);
+        })();
 
   let result: { repoRoot: string };
   try {
-    result = await runInitCommand(process.argv.slice(3), { ask });
+    result = await runInitCommand(argvAfterInit, { ask });
   } catch (error) {
-    rl.close();
+    rl?.close();
     if (error instanceof InitInputError) {
       process.stderr.write(`pdlc: ${error.message}\n`);
       process.exit(1);
     }
     throw error;
   }
-  rl.close();
+  rl?.close();
 
   const { repoRoot } = result;
   const greeting = buildInitGreeting();
 
-  // Headless (`pdlc init -p ...`) or no TTY: same fallback the normal piped
-  // path uses, with the pdlc-init greeting as the prompt. See selectInitMode
-  // for why this must not scan raw process.argv (ticket 10 review finding).
-  if (selectInitMode(process.argv.slice(3)) === 'headless') {
+  if (mode === 'headless') {
     return runMCCli(greeting, buildPdlcCreateOptions({ repoRoot, mount: repoRoot }));
   }
 
